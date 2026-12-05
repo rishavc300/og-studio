@@ -128,24 +128,27 @@
   }
 
   // Studio's own old page shows Revenue to every channel. Hide it on channels that never earned.
-  let revChannel = null;
+  // The saved answer only hides the tab while the fresh check runs, so a channel that started
+  // earning since then is never bounced off its Revenue tab. A failed check leaves Studio as is.
+  let revChannel = null, revKnown = null;
   function checkRevenue() {
     const html = document.documentElement, path = location.pathname;
     if (!path.includes('/analytics')) return;
-    html.classList.toggle('og-overview', path.includes('/analytics/tab-overview'));
     const ch = window.ytcfg?.get?.('CHANNEL_ID');
     if (!ch) return;
     const key = `og.rev.${ch}`;
     if (revChannel !== ch) {
-      revChannel = ch;
+      revChannel = ch; revKnown = null;
       try { html.classList.toggle('og-no-revenue', localStorage.getItem(key) === '0'); } catch { /* optional */ }
       window.OGData.revenueStatus(ch).then((has) => {
+        if (revChannel !== ch) return;
+        revKnown = has;
+        html.classList.toggle('og-no-revenue', has === false);
         if (has === null) return;
-        html.classList.toggle('og-no-revenue', !has);
         try { localStorage.setItem(key, has ? '1' : '0'); } catch { /* optional */ }
       });
     }
-    if (html.classList.contains('og-no-revenue') && path.includes('/analytics/tab-earn_revenue')) {
+    if (revKnown === false && path.includes('/analytics/tab-earn_revenue')) {
       location.replace(path.replace(/tab-earn_revenue/, 'tab-overview'));
     }
   }

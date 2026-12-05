@@ -369,4 +369,4 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
 
 /* Channels that never earned: no Revenue tab or revenue block on Studio's own old page. */
 .og-no-revenue #earn_revenue,
-.og-no-revenue.og-overview #key-metric-blocks > tp-yt-paper-item:nth-of-type(4) { display: none !important; }
+.og-no-revenue #key-metric-blocks > #TOTAL_ESTIMATED_EARNINGS-tab { display: none !important; }
