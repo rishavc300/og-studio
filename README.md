@@ -26,6 +26,12 @@ Flags can change without warning, so there is a fallback. If the flag disappears
 
 The Content page has no redraw. If it fails, you get YouTube's current Content page.
 
+### Advanced mode Realtime
+
+YouTube's current Advanced mode Realtime performance dialog is hard-coded, so no flag brings the old one back. OG Studio draws a classic-style Realtime view over it, using only the data Studio's own report has already loaded. It adds hover tooltips, time labels, a Now marker, peak and average guides, and a live insights panel (videos or sources above their usual pace, a pace estimate, and a share-of-views breakdown).
+
+Use **New view** to switch back to YouTube's dialog, and **Classic view** to return. The choice is remembered in your browser. If the data shape changes or anything fails, the native view is left alone.
+
 ### Revenue
 
 Studio's old code can show Revenue on channels that never earned anything. OG Studio hides it unless the channel is monetized now or has earned before, so a channel that lost monetization keeps its history.
@@ -49,6 +55,7 @@ If Studio still shows the new layout, Chrome's site access for OG Studio is prob
 | `extension/src/main.js` | Revenue rule, watchdog, and starting the backup page |
 | `extension/src/data.js` | Reads Studio's data for the backup page |
 | `extension/src/ui.js`, `tabs.js`, `og.css` | The backup page |
+| `extension/src/realtime.js` | Classic Advanced mode Realtime performance view |
 | `tests/early.test.js` | Tests for `early.js`: `node tests/early.test.js` |
 
 ## Known limits
@@ -57,6 +64,9 @@ If Studio still shows the new layout, Chrome's site access for OG Studio is prob
 - Tested on two channels so far, both in English.
 - Advanced mode still lists an Estimated revenue column on channels that never earned.
 - The backup page is English only and is close to the old page, not identical.
+- The classic Realtime view is a close redraw from Studio's already-fetched data. If YouTube changes that data shape, it falls back to the native view.
+- Realtime chart hover tooltips are mouse-only (no touch).
+- Channel-wide Realtime does not include traffic-source or geography data, so those cards are omitted there.
 
 ## Contributing
 
