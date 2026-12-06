@@ -20,6 +20,8 @@ OG Studio turns those flags off before Studio starts, so Studio's **own** old co
 
 Nothing is imitated on this path, so it behaves exactly like the old page.
 
+If another extension also redefines `window.ytcfg` (some YouTube ad blockers do this), OG Studio still keeps the flags off. It does not need to own that property. Video analytics `hub_overview` URLs are redirected to the classic overview the same way as channel analytics.
+
 ### Backup page
 
 Flags can change without warning, so there is a fallback. If the flag disappears, or the classic page doesn't render within 30 seconds, OG Studio redraws Channel analytics itself from Studio's data (`extension/src/ui.js`, `tabs.js`). If that data fails too, you get normal Studio.
