@@ -37,6 +37,72 @@
     patch(cfg);
   }
 
+  // Dec 2026: Studio no longer reads the flag above. It sends channels to the new page when the
+  // channel's "analyticsHubEligible" feature is ENABLED. The feature arrives in two places: inline
+  // in the first page load (chunkedPrefetchResolvers) and from creator/get_creator_channels.
+  // Mark it DISABLED in both so Studio routes to its own old Analytics page.
+  const ON = /("analyticsHubEligible"\s*:\s*\{\s*"status"\s*:\s*")CREATOR_FEATURE_STATUS_ENABLED"/g;
+  const HUB_ON = 'CREATOR_FEATURE_STATUS_ENABLED';
+  function native() {
+    const d = document.documentElement.dataset;
+    if (d.ogNative === '1') return;
+    d.ogNative = '1';
+    const m = location.pathname.match(HUB);
+    if (m) history.replaceState(history.state, '', `${m[1]}tab-overview/period-default${m[2] ? '/explore' : ''}${location.search}`);
+  }
+  function strip(o, depth = 0) {
+    if (!o || typeof o !== 'object' || depth > 8) return;
+    const f = o.features?.analyticsHubEligible;
+    if (f && f.status === HUB_ON) { f.status = 'CREATOR_FEATURE_STATUS_DISABLED'; native(); }
+    for (const k in o) if (o[k] && typeof o[k] === 'object') strip(o[k], depth + 1);
+  }
+  const guard = (fn) => function (v, ...rest) { try { strip(v); } catch { /* leave data as is */ } return fn.call(this, v, ...rest); };
+  function wrapEntry(e) {
+    if (!e || typeof e !== 'object' || e.ogWrapped) return e;
+    try {
+      let fn = typeof e.resolve === 'function' ? guard(e.resolve) : e.resolve;
+      Object.defineProperty(e, 'resolve', {
+        configurable: true, enumerable: true,
+        get: () => fn,
+        set: (v) => { fn = typeof v === 'function' ? guard(v) : v; },
+      });
+      Object.defineProperty(e, 'ogWrapped', { value: true });
+    } catch { /* frozen: leave it */ }
+    return e;
+  }
+  // Studio fills this object from the page's own scripts, sometimes through a local alias, so
+  // wrap its entries every time the page reads it (the inline data calls
+  // window.chunkedPrefetchResolvers['id-N'].resolve(...)).
+  function wrapAll(obj) {
+    if (obj && typeof obj === 'object') for (const k of Object.keys(obj)) wrapEntry(obj[k]);
+    return obj;
+  }
+  let resolvers = window.chunkedPrefetchResolvers;
+  try {
+    Object.defineProperty(window, 'chunkedPrefetchResolvers', {
+      configurable: true,
+      get: () => wrapAll(resolvers),
+      set: (v) => { resolvers = v; },
+    });
+  } catch { /* optional */ }
+
+  const realFetch = window.fetch;
+  window.fetch = async function (input, init) {
+    const res = await realFetch.apply(window, arguments);
+    try {
+      const url = typeof input === 'string' ? input : input?.url || String(input);
+      if (!url.includes('/youtubei/v1/creator/get_creator_channels') || !res.ok) return res;
+      const text = await res.clone().text();
+      if (!text.includes(HUB_ON)) return res;
+      ON.lastIndex = 0;
+      if (!ON.test(text)) return res;
+      native();
+      const out = new Response(text.replace(ON, '$1CREATOR_FEATURE_STATUS_DISABLED"'), { status: res.status, statusText: res.statusText, headers: res.headers });
+      Object.defineProperty(out, 'url', { value: res.url });
+      return out;
+    } catch { return res; }
+  };
+
   let current = window.ytcfg;
   wrap(current);
   Object.defineProperty(window, 'ytcfg', {

@@ -34,7 +34,7 @@ Studio's old code can show Revenue on channels that never earned anything. OG St
 
 Get it from the [Chrome Web Store](https://chromewebstore.google.com/detail/og-studio/bgbcbjlpkpmledpkkbgbhfhfjcliedpe).
 
-Or install it by hand: download `OG-Studio-1.1.2.zip` from [Releases](https://github.com/rishavc300/og-studio/releases), unzip it, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the folder.
+Or install it by hand: download `OG-Studio-1.1.4.zip` from [Releases](https://github.com/rishavc300/og-studio/releases), unzip it, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the folder.
 
 ## Not working?
 

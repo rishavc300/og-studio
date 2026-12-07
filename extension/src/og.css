@@ -119,6 +119,13 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
 .og-rt-chart { margin-top: 12px; }
 .og-bars { display: flex; align-items: flex-end; gap: 1.5px; height: 36px; }
 .og-bars i { flex: 1 1 0; background: var(--ac); }
+.og-rt-chart { position: relative; }
+.og-bars { cursor: default; }
+.og-bars:hover i { opacity: .45; }
+.og-bars:hover i.og-on { opacity: 1; }
+#og-root .og-rt-tip { top: auto; bottom: calc(100% - 4px); padding: 8px 12px; border-radius: 8px; }
+#og-root .og-rt-tip .og-tip-date { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--t2); }
+#og-root .og-rt-tip .og-tip-val { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--t1); margin-top: 0; }
 .og-barlabels { display: flex; justify-content: space-between; height: 24px; padding-top: 10px; font-size: 12px; line-height: 14px; color: var(--t2); }
 .og-rt-top { padding-top: 24px; }
 .og-rt-head { display: flex; justify-content: space-between; padding-bottom: 16px; font-size: 12px; line-height: 18px; color: var(--t2); }

@@ -248,13 +248,32 @@
     if (!rt) return null;
     const max = Math.max(...rt.hours, 1);
     const bars = el('div', 'og-bars', ...rt.hours.map((v) => { const b = el('i'); b.style.height = (v / max) * 100 + '%'; return b; }));
+    // Hover a bar: that hour's views, like the old card. Last bar = the current hour.
+    const tip = el('div', 'og-tip og-rt-tip');
+    tip.hidden = true;
+    const hourText = (i) => {
+      const d = new Date(); d.setMinutes(0, 0, 0); d.setHours(d.getHours() - (rt.hours.length - 1 - i));
+      const e = new Date(d.getTime() + 3600000);
+      const t = (x) => x.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+      return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${t(d)} – ${t(e)}`;
+    };
+    bars.addEventListener('mousemove', (ev) => {
+      const r = bars.getBoundingClientRect();
+      const i = Math.min(rt.hours.length - 1, Math.max(0, Math.floor(((ev.clientX - r.left) / r.width) * rt.hours.length)));
+      [...bars.children].forEach((b, j) => b.classList.toggle('og-on', j === i));
+      tip.replaceChildren(el('div', 'og-tip-date', hourText(i)), el('div', 'og-tip-val', `${int(rt.hours[i])} views`));
+      tip.hidden = false;
+      const w = tip.offsetWidth;
+      tip.style.left = Math.min(Math.max(0, ev.clientX - r.left - w / 2), r.width - w) + 'px';
+    });
+    bars.addEventListener('mouseleave', () => { tip.hidden = true; [...bars.children].forEach((b) => b.classList.remove('og-on')); });
     return el('div', 'og-card og-rt',
       el('h2', 'og-h18', 'Realtime'),
       el('div', 'og-live', el('span', 'og-pulse'), el('span', 'og-sub', 'Updating live')),
       rt.subs == null ? null : el('div', 'og-sec',
         el('div', 'og-big', int(rt.subs)), el('div', 'og-sub', 'Subscribers'), button('See live count', () => ctx.explore('live'), 'og-rt-btn')),
       el('div', 'og-sec', el('div', 'og-big', int(rt.views48)), el('div', 'og-sub', 'Views · Last 48 hours')),
-      el('div', 'og-rt-chart', bars, el('div', 'og-barlabels', el('span', null, '-48h'), el('span', null, 'Now'))),
+      el('div', 'og-rt-chart', tip, bars, el('div', 'og-barlabels', el('span', null, '-48h'), el('span', null, 'Now'))),
       rt.top.length ? el('div', 'og-rt-top', el('div', 'og-rt-head', el('span', null, 'Top content'), el('span', null, 'Views')),
         ...rt.top.map((v) => el('div', 'og-rt-row', thumb(v, 'og-rt-thumb'), el('span', 'og-rt-name', v.title), el('span', 'og-rt-val', v.views == null ? '' : int(v.views))))) : null,
       el('div', 'og-rt-foot', button('See more', () => ctx.explore('latest'))));

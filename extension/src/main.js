@@ -106,7 +106,9 @@
       const w = document.createTreeWalker(a, NodeFilter.SHOW_TEXT);
       for (let n = w.nextNode(); n; n = w.nextNode()) if (n.nodeValue.trim() === 'Insights') n.nodeValue = n.nodeValue.replace('Insights', 'Analytics');
     }
-    if (root && document.title.startsWith('Channel insights')) document.title = document.title.replace('Channel insights', 'Channel analytics');
+    const native = document.documentElement.dataset.ogNative === '1';
+    if ((root || native) && document.title.startsWith('Channel insights')) document.title = document.title.replace('Channel insights', 'Channel analytics');
+    if (native) for (const h of document.querySelectorAll('main#main h1.page-title')) if (h.textContent.trim() === 'Channel insights') h.textContent = 'Channel analytics';
   }
 
   // If Studio's own old page never shows up, stand down for an hour: Analytics gets the rebuilt

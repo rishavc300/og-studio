@@ -26,4 +26,26 @@ t('not hub path',run({[K]:true},{path:'/channel/X/videos/upload'}),r=>r.hub===fa
 t('stood down',run({[K]:true},{skip:String(Date.now()+9e5)}),r=>r.hub===true&&!r.ds.ogNative);
 t('stand-down expired',run({[K]:true},{skip:String(Date.now()-5)}),r=>r.hub===false);
 t('explore link keeps its query',run({[K]:true},{path:'/channel/X/analytics/hub_overview/explore',search:'?a=1'}),r=>r.replaced[0]==='/channel/X/analytics/tab-overview/period-default/explore?a=1');
-process.exit(failed?1:0);
+
+// Dec 2026: Studio gates the new page on the channel feature analyticsHubEligible, not the flag.
+async function feat({alias=true,lateResolve=true,skip=null,path='/channel/X/analytics/hub_overview'}={}){
+ const replaced=[];const ds={};const body='{"channels":[{"features":{"analyticsHubEligible":{"status":"CREATOR_FEATURE_STATUS_ENABLED"}}}]}';
+ const win={fetch:async(u)=>new Response(body,{status:200})};
+ const ctx={window:win,location:{pathname:path,search:''},history:{state:null,replaceState:(a,b,u)=>replaced.push(u)},document:{documentElement:{dataset:ds}},
+  sessionStorage:{getItem:()=>skip},localStorage:{getItem:()=>null},Date,Number,String,Object,Response,Promise};
+ vm.runInNewContext(code,ctx);
+ const o=alias?(win.chunkedPrefetchResolvers=Object.create(null)):(win.chunkedPrefetchResolvers={});
+ const e={};let got;(alias?o:win.chunkedPrefetchResolvers)['id-0']=e;
+ if(lateResolve)new Promise(res=>{e.resolve=v=>{got=v;res(v)}});else e.resolve=v=>{got=v};
+ win.chunkedPrefetchResolvers['id-0'].resolve({features:{analyticsHubEligible:{status:'CREATOR_FEATURE_STATUS_ENABLED'}}});
+ const f=await (await win.fetch('https://studio.youtube.com/youtubei/v1/creator/get_creator_channels?alt=json')).json();
+ const other=await (await win.fetch('https://studio.youtube.com/youtubei/v1/other')).json();
+ return {inline:got.features.analyticsHubEligible.status,fetched:f.channels[0].features.analyticsHubEligible.status,other:other.channels[0].features.analyticsHubEligible.status,ds,replaced};
+}
+(async()=>{
+ const D='CREATOR_FEATURE_STATUS_DISABLED',E='CREATOR_FEATURE_STATUS_ENABLED';
+ t('feature: alias + late resolve',await feat(),r=>r.inline===D&&r.fetched===D&&r.other===E&&r.ds.ogNative==='1'&&r.replaced[0]==='/channel/X/analytics/tab-overview/period-default');
+ t('feature: plain object, resolve set first',await feat({alias:false,lateResolve:false}),r=>r.inline===D);
+ t('feature: stood down leaves data alone',await feat({skip:String(Date.now()+9e5)}).catch(()=>({inline:E,fetched:E})),r=>r.inline===E&&r.fetched===E);
+ process.exit(failed?1:0);
+})();
