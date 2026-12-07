@@ -8,6 +8,8 @@
     'WebFEAllStudioByChannel__enable_content_hub_web_oac',
     'WebFEAllStudioByChannel__enable_content_hub_drafts_shelf',
   ];
+  // Any renamed variant of the same switches (YouTube has renamed them before) is caught too.
+  const FLAG_LIKE = /__enable_(analytics|content)_hub(_|$)/;
   const SKIP = 'og.rebuilt.until';
   const HUB = /^(\/channel\/[^/]+\/analytics\/)hub_[^/]*\/?(explore)?\/?$/;
 
@@ -19,11 +21,14 @@
     const flags = cfg?.d?.()?.EXPERIMENT_FLAGS;
     if (!flags) return;
     const off = (k) => Object.defineProperty(flags, k, { value: false, writable: false, configurable: true, enumerable: true });
-    const content = OTHERS.filter((k) => flags[k] === true);
+    const like = Object.keys(flags).filter((k) => FLAG_LIKE.test(k) && flags[k] === true);
+    const content = [...new Set([...OTHERS, ...like])].filter((k) => k !== FLAG && !/analytics_hub/.test(k) && flags[k] === true);
     content.forEach(off);
     if (content.length) document.documentElement.dataset.ogContent = '1';
-    if (flags[FLAG] !== true) return;
-    off(FLAG);
+    const analytics = like.filter((k) => /analytics_hub/.test(k));
+    if (flags[FLAG] === true) analytics.push(FLAG);
+    if (!analytics.length) return;
+    analytics.forEach(off);
     document.documentElement.dataset.ogNative = '1';
     const m = location.pathname.match(HUB);
     if (m) history.replaceState(history.state, '', `${m[1]}tab-overview/period-default${m[2] ? '/explore' : ''}${location.search}`);
@@ -41,7 +46,9 @@
   // channel's "analyticsHubEligible" feature is ENABLED. The feature arrives in two places: inline
   // in the first page load (chunkedPrefetchResolvers) and from creator/get_creator_channels.
   // Mark it DISABLED in both so Studio routes to its own old Analytics page.
-  const ON = /("analyticsHubEligible"\s*:\s*\{\s*"status"\s*:\s*")CREATOR_FEATURE_STATUS_ENABLED"/g;
+  // Matched by shape (analyticsHub*, contentHub*), not one exact name, so a rename still gets caught.
+  const FEATURE = /^(analytics|content)Hub\w*$/;
+  const ON = /("(?:analytics|content)Hub\w*"\s*:\s*\{\s*"status"\s*:\s*")CREATOR_FEATURE_STATUS_ENABLED"/g;
   const HUB_ON = 'CREATOR_FEATURE_STATUS_ENABLED';
   function native() {
     const d = document.documentElement.dataset;
@@ -52,8 +59,13 @@
   }
   function strip(o, depth = 0) {
     if (!o || typeof o !== 'object' || depth > 8) return;
-    const f = o.features?.analyticsHubEligible;
-    if (f && f.status === HUB_ON) { f.status = 'CREATOR_FEATURE_STATUS_DISABLED'; native(); }
+    const fs = o.features;
+    if (fs && typeof fs === 'object') {
+      for (const k of Object.keys(fs)) {
+        const f = fs[k];
+        if (FEATURE.test(k) && f && f.status === HUB_ON) { f.status = 'CREATOR_FEATURE_STATUS_DISABLED'; native(); }
+      }
+    }
     for (const k in o) if (o[k] && typeof o[k] === 'object') strip(o[k], depth + 1);
   }
   const guard = (fn) => function (v, ...rest) { try { strip(v); } catch { /* leave data as is */ } return fn.call(this, v, ...rest); };
@@ -91,7 +103,7 @@
     const res = await realFetch.apply(window, arguments);
     try {
       const url = typeof input === 'string' ? input : input?.url || String(input);
-      if (!url.includes('/youtubei/v1/creator/get_creator_channels') || !res.ok) return res;
+      if (!url.includes('/youtubei/v1/creator/') || !res.ok) return res;
       const text = await res.clone().text();
       if (!text.includes(HUB_ON)) return res;
       ON.lastIndex = 0;
@@ -109,7 +121,7 @@
     const XP = XMLHttpRequest.prototype;
     const open = XP.open;
     XP.open = function (method, url) {
-      try { this.ogHub = String(url).includes('/youtubei/v1/creator/get_creator_channels'); } catch { /* optional */ }
+      try { this.ogHub = String(url).includes('/youtubei/v1/creator/'); } catch { /* optional */ }
       return open.apply(this, arguments);
     };
     const fix = (x, v) => {
