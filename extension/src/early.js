@@ -103,6 +103,39 @@
     } catch { return res; }
   };
 
+  // Studio also loads get_creator_channels over XMLHttpRequest (e.g. after the Content page), so
+  // the same rewrite has to happen there or the switch flips back on mid-session.
+  try {
+    const XP = XMLHttpRequest.prototype;
+    const open = XP.open;
+    XP.open = function (method, url) {
+      try { this.ogHub = String(url).includes('/youtubei/v1/creator/get_creator_channels'); } catch { /* optional */ }
+      return open.apply(this, arguments);
+    };
+    const fix = (x, v) => {
+      if (!x.ogHub || x.readyState !== 4) return v;
+      if (typeof v === 'string') {
+        if (!v.includes(HUB_ON)) return v;
+        if (x.ogSrc === v) return x.ogOut;
+        ON.lastIndex = 0;
+        const out = v.replace(ON, '$1CREATOR_FEATURE_STATUS_DISABLED"');
+        if (out !== v) native();
+        x.ogSrc = v; x.ogOut = out;
+        return out;
+      }
+      if (v && typeof v === 'object' && !(v instanceof ArrayBuffer) && !(v instanceof Blob)) strip(v);
+      return v;
+    };
+    for (const name of ['responseText', 'response']) {
+      const d = Object.getOwnPropertyDescriptor(XP, name);
+      if (!d || !d.get) continue;
+      Object.defineProperty(XP, name, {
+        configurable: true, enumerable: d.enumerable,
+        get() { const v = d.get.call(this); try { return fix(this, v); } catch { return v; } },
+      });
+    }
+  } catch { /* optional */ }
+
   let current = window.ytcfg;
   wrap(current);
   Object.defineProperty(window, 'ytcfg', {

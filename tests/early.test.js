@@ -42,10 +42,28 @@ async function feat({alias=true,lateResolve=true,skip=null,path='/channel/X/anal
  const other=await (await win.fetch('https://studio.youtube.com/youtubei/v1/other')).json();
  return {inline:got.features.analyticsHubEligible.status,fetched:f.channels[0].features.analyticsHubEligible.status,other:other.channels[0].features.analyticsHubEligible.status,ds,replaced};
 }
+
+// Studio also loads get_creator_channels over XMLHttpRequest (after the Content page).
+function xhrRun({responseType='',url='https://studio.youtube.com/youtubei/v1/creator/get_creator_channels?alt=json',skip=null}={}){
+ const ds={};const body='{"channels":[{"features":{"analyticsHubEligible":{"status":"CREATOR_FEATURE_STATUS_ENABLED"}}}]}';
+ class X{open(m,u){this.u=u}send(){this.readyState=4;this._t=body}}
+ Object.defineProperty(X.prototype,'responseText',{configurable:true,get(){return this._t}});
+ Object.defineProperty(X.prototype,'response',{configurable:true,get(){return this.responseType==='json'?JSON.parse(this._t):this._t}});
+ const ctx={window:{},XMLHttpRequest:X,Blob,location:{pathname:'/channel/X/videos/upload',search:''},history:{state:null,replaceState:()=>{}},document:{documentElement:{dataset:ds}},
+  sessionStorage:{getItem:()=>skip},localStorage:{getItem:()=>null},Date,Number,String,Object,Response,Promise};
+ vm.runInNewContext(code,ctx);
+ const x=new X();x.responseType=responseType;x.open('POST',url);x.send();
+ const r=responseType==='json'?x.response:JSON.parse(x.response);const t=JSON.parse(x.responseText);
+ return {response:r.channels[0].features.analyticsHubEligible.status,text:t.channels[0].features.analyticsHubEligible.status,ds};
+}
 (async()=>{
  const D='CREATOR_FEATURE_STATUS_DISABLED',E='CREATOR_FEATURE_STATUS_ENABLED';
  t('feature: alias + late resolve',await feat(),r=>r.inline===D&&r.fetched===D&&r.other===E&&r.ds.ogNative==='1'&&r.replaced[0]==='/channel/X/analytics/tab-overview/period-default');
  t('feature: plain object, resolve set first',await feat({alias:false,lateResolve:false}),r=>r.inline===D);
  t('feature: stood down leaves data alone',await feat({skip:String(Date.now()+9e5)}).catch(()=>({inline:E,fetched:E})),r=>r.inline===E&&r.fetched===E);
+ t('xhr: text response',xhrRun(),r=>r.response===D&&r.text===D&&r.ds.ogNative==='1');
+ t('xhr: json response',xhrRun({responseType:'json'}),r=>r.response===D);
+ t('xhr: other url untouched',xhrRun({url:'https://studio.youtube.com/youtubei/v1/other'}),r=>r.response===E&&r.text===E);
+ t('xhr: stood down leaves data alone',xhrRun({skip:String(Date.now()+9e5)}),r=>r.response===E);
  process.exit(failed?1:0);
 })();
