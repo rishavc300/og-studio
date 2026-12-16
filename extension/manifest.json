@@ -41,7 +41,8 @@
         "src/data.js",
         "src/ui.js",
         "src/tabs.js",
-        "src/main.js"
+        "src/main.js",
+        "src/realtime.js"
       ],
       "css": [
         "src/og.css"
