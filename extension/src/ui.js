@@ -53,12 +53,12 @@
   // Same wording rules as the old page: distance from the usual range, else % vs the previous period.
   function delta(m, period, prevRange) {
     if (m.typical) {
-      const { low, high } = m.typical;
+      const low = m.typical.low ?? 0, high = m.typical.high ?? 0;
       if (m.total < low) return { dir: 'down', text: `${showDiff[m.key](low - m.total)} less than usual` };
       if (m.total > high) return { dir: 'up', text: `${showDiff[m.key](m.total - high)} more than usual` };
       return { dir: null, text: 'About the same as usual' };
     }
-    if (period.noPrev || m.key === 'pct' || m.key === 'time' || !m.previous) return null;
+    if (period.noPrev || m.key === 'pct' || m.key === 'time' || !m.previous || m.previous <= 0 || m.total < 0) return null;
     if (m.key === 'revenue' && (period.days || m.clock)) return null;
     const what = period.days ? `previous ${period.days} days` : prevRange;
     if (!what) return null;
@@ -84,25 +84,35 @@
   // 7 date labels with the outer two cut to fit, upload markers in a 30px band under the plot.
   function chart(host, m, opts = {}) {
     host.replaceChildren();
-    const pts = opts.monthly ? m.monthly : m.series;
-    if (!pts || pts.length < 2) return;
-    const uploads = (opts.uploads || []).filter((t) => t >= pts[0].x && t <= pts[pts.length - 1].x + 864e5);
+    const pts = opts.monthly ? m?.monthly : m?.series;
+    if (!m || !pts || !pts.length) return;
+    const W = host.clientWidth;
+    if (W < 60) return;
+    const clean = pts.map((p) => ({ x: p.x, y: Number.isFinite(p.y) ? p.y : 0 }));
+    const uploads = (opts.uploads || []).filter((t) => t >= clean[0].x && t <= clean[clean.length - 1].x + 864e5);
     const band = uploads.length ? 30 : 0;
-    const W = host.clientWidth, L = 20, T = 16, PH = band ? 108 : 114, H = T + PH + band + 24;
-    const ys = pts.map((p) => p.y);
+    const L = 20, T = 16, PH = band ? 108 : 114, H = T + PH + band + 24;
+    const ys = clean.map((p) => p.y);
     const scale = m.key === 'watch' ? hours : m.key === 'revenue' ? (v) => v / 1000 : m.key === 'time' ? (v) => v / 1000 : (v) => v;
-    const unit = 1 / scale(1);
+    const unitScale = scale(1) || 1;
+    const unit = 1 / unitScale;
     const lo = Math.min(...ys, 0), hi = Math.max(...ys, unit);
-    const want = scale((hi - lo) / 3), pow = 10 ** Math.floor(Math.log10(want || 1));
-    const step = ([1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10].find((k) => k * pow >= want) * pow) / scale(1);
-    const min = Math.floor(lo / step) * step, max = min + step * 3 >= hi ? min + step * 3 : Math.ceil(hi / step) * step;
-    const axis = (v) => (m.key === 'revenue' ? money(scale(v)) : m.key === 'pct' ? scale(v).toFixed(0) + '%' : compact(scale(v)));
+    const rawWant = scale((hi - lo) / 3);
+    const want = rawWant > 0 && Number.isFinite(rawWant) ? rawWant : 1;
+    const pow = 10 ** Math.floor(Math.log10(want));
+    const mult = [1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10].find((k) => k * pow >= want) || 10;
+    const step = (mult * pow) / unitScale;
+    const min = Math.floor(lo / step) * step;
+    const maxRaw = min + step * 3 >= hi ? min + step * 3 : Math.ceil(hi / step) * step;
+    const max = maxRaw > min ? maxRaw : min + step;
+    const axis = (v) => (m.key === 'revenue' ? money(scale(v)) : m.key === 'pct' ? scale(v).toFixed(0) + '%' : m.key === 'time' ? clock(v) : compact(scale(v)));
     const labels = [];
     for (let v = min; v <= max + step / 2; v += step) labels.push(v);
-    const lw = Math.max(...labels.map((v) => measure(axis(v))));
+    const lw = Math.max(...labels.map((v) => measure(axis(v))), 0);
     const PW = W - 21 - lw - 20 - L;
-    const n = pts.length - 1;
-    const X = (i) => L + (i / n) * PW, Y = (v) => T + PH - ((v - min) / (max - min)) * PH;
+    if (PW <= 10) return;
+    const n = clean.length - 1;
+    const X = (i) => (n === 0 ? L + PW / 2 : L + (i / n) * PW), Y = (v) => T + PH - ((v - min) / (max - min)) * PH;
     const s = svg('svg', { width: W, height: H, class: 'og-svg' });
     labels.forEach((v, k) => {
       const y = Y(v);
@@ -112,29 +122,39 @@
       s.append(t);
     });
     let last = n;
-    if (m.missingFrom) { const k = pts.findIndex((p) => p.x >= m.missingFrom); if (k > 0) last = k - 1; }
-    if (last < n) s.append(svg('rect', { x: X(last), y: T, width: X(n) - X(last), height: PH, class: 'og-band' }));
-    const line = pts.slice(0, last + 1).map((p, i) => `${i ? 'L' : 'M'}${X(i)},${Y(p.y)}`).join('');
-    s.append(svg('path', { d: `${line}L${X(last)},${Y(min)}L${X(0)},${Y(min)}Z`, class: 'og-area' }));
-    s.append(svg('path', { d: line, class: 'og-line' }));
+    if (m.missingFrom) { const k = clean.findIndex((p) => p.x >= m.missingFrom); if (k >= 0) last = k - 1; }
+    if (last < n) {
+      const bx = last < 0 ? L : X(last);
+      const bw = Math.max(0, X(n) - bx);
+      if (bw > 0) s.append(svg('rect', { x: bx, y: T, width: bw, height: PH, class: 'og-band' }));
+    }
+    if (last >= 0) {
+      if (last === 0) {
+        s.append(svg('circle', { cx: X(0), cy: Y(clean[0].y), r: 4, class: 'og-dot' }));
+      } else {
+        const line = clean.slice(0, last + 1).map((p, i) => `${i ? 'L' : 'M'}${X(i)},${Y(p.y)}`).join('');
+        s.append(svg('path', { d: `${line}L${X(last)},${Y(min)}L${X(0)},${Y(min)}Z`, class: 'og-area' }));
+        s.append(svg('path', { d: line, class: 'og-line' }));
+      }
+    }
     const axisY = T + PH + band;
     if (band) s.append(svg('line', { x1: L, x2: L + PW, y1: axisY, y2: axisY, class: 'og-base' }));
-    const ticks = Math.min(7, pts.length);
-    const idx = Array.from({ length: ticks }, (_, i) => Math.floor((i * n) / (ticks - 1) + 0.5));
+    const ticks = Math.min(7, clean.length);
+    const idx = ticks === 1 ? [0] : Array.from({ length: ticks }, (_, i) => Math.floor((i * n) / (ticks - 1) + 0.5));
     idx.forEach((k, i) => {
-      const edge = opts.monthly ? false : i === 0 || i === ticks - 1;
-      const gap = i === 0 ? X(idx[1]) - X(k) : i === ticks - 1 ? X(k) - X(idx[ticks - 2]) : 0;
-      const full = opts.monthly ? monthName(pts[k].x, i === 0) : day(pts[k].x);
+      const edge = opts.monthly || ticks === 1 ? false : i === 0 || i === ticks - 1;
+      const gap = ticks === 1 ? PW : i === 0 ? X(idx[1]) - X(k) : i === ticks - 1 ? X(k) - X(idx[ticks - 2]) : 0;
+      const full = opts.monthly ? monthName(clean[k].x, i === 0) : day(clean[k].x);
       const t = svg('text', { x: X(k), y: T + PH + band + 21, class: 'og-axis', 'text-anchor': edge ? (i === 0 ? 'start' : 'end') : 'middle' });
-      t.textContent = edge ? fitEnd(full, gap / 2 - 3) : full;
+      t.textContent = edge ? fitEnd(full, Math.max(0, gap / 2 - 3)) : full;
       s.append(t, svg('line', { x1: X(k), x2: X(k), y1: axisY, y2: axisY + 6, class: 'og-base' }));
     });
     // Upload markers: one box per video, nearby uploads merge into a count.
     if (band) {
-      const span = pts[n].x - pts[0].x || 1;
+      const span = clean[n].x - clean[0].x || 1;
       const groups = [];
       for (const t of [...uploads].sort((a, b) => a - b)) {
-        const x = L + ((t - pts[0].x) / span) * PW;
+        const x = n === 0 ? L + PW / 2 : L + ((t - clean[0].x) / span) * PW;
         const g = groups[groups.length - 1];
         if (g && x - g.x0 < 21) { g.n++; g.x = (g.x0 + x) / 2; } else groups.push({ x, x0: x, n: 1 });
       }
@@ -151,14 +171,15 @@
     const tip = el('div', 'og-tip');
     tip.hidden = true;
     s.addEventListener('mousemove', (e) => {
+      if (last < 0 || PW <= 0) return;
       const b = s.getBoundingClientRect();
-      const i = Math.max(0, Math.min(last, Math.round(((e.clientX - b.left - L) / PW) * n)));
-      dot.setAttribute('cx', X(i)); dot.setAttribute('cy', Y(pts[i].y)); dot.setAttribute('visibility', 'visible');
+      const i = n === 0 ? 0 : Math.max(0, Math.min(last, Math.round(((e.clientX - b.left - L) / PW) * n)));
+      dot.setAttribute('cx', X(i)); dot.setAttribute('cy', Y(clean[i].y)); dot.setAttribute('visibility', 'visible');
       guide.setAttribute('x1', X(i)); guide.setAttribute('x2', X(i)); guide.setAttribute('visibility', 'visible');
-      tip.replaceChildren(el('div', 'og-tip-date', opts.monthly ? monthName(pts[i].x, true) : longDay(pts[i].x)), el('div', 'og-tip-val', showFull[m.key](pts[i].y)));
+      tip.replaceChildren(el('div', 'og-tip-date', opts.monthly ? monthName(clean[i].x, true) : longDay(clean[i].x)), el('div', 'og-tip-val', showFull[m.key](clean[i].y)));
       tip.hidden = false;
       tip.style.left = Math.max(0, Math.min(X(i) - tip.offsetWidth / 2, W - tip.offsetWidth)) + 'px';
-      tip.style.top = Math.max(-68, Y(pts[i].y) - tip.offsetHeight - 16) + 'px';
+      tip.style.top = Math.max(-68, Y(clean[i].y) - tip.offsetHeight - 16) + 'px';
     });
     s.addEventListener('mouseleave', () => { tip.hidden = true; dot.setAttribute('visibility', 'hidden'); guide.setAttribute('visibility', 'hidden'); });
     host.style.height = H + 'px';
@@ -210,11 +231,13 @@
     if (d.metric) {
       const { value, low, high, typical } = d.metric;
       // Bar geometry from the old page: 197px below usual, 262px usual, 197px above; bounds at 202 and 464.
-      const off = (v) => 197 * Math.min(1, v / (typical || high));
+      const denom = typical || high || 1;
+      const off = (v) => 197 * Math.min(1, v / denom);
       const x = value < low ? 202 - off(low - value) : value > high ? 464 + off(value - high) : 202 + 262 * ((value - low) / (high - low || 1));
       const point = el('div', 'og-range-point');
       point.style.left = x - 7 + 'px';
-      const label = el('div', 'og-range-label', icon('down', 24, 'og-trend', value > high),
+      const badge = value < low ? icon('down', 24, 'og-trend') : value > high ? icon('down', 24, 'og-trend', true) : icon('check', 24, 'og-good');
+      const label = el('div', 'og-range-label', badge,
         el('div', null, el('div', 'og-range-title', d.metric.title), el('div', 'og-range-sub', d.metric.subtitle)));
       label.style.left = Math.max(0, Math.min(x - 27, 362)) + 'px';
       bar = el('div', 'og-range', label,
@@ -235,11 +258,15 @@
     if (!rows.length) return null;
     const head = el('div', 'og-row og-row-head', el('div', 'og-c-title', 'Content'),
       el('div', 'og-c-num', el('span', 'og-wrap2', 'Average view duration')), el('div', 'og-c-views og-strong', 'Views'));
-    const body = rows.map((r, i) => el('div', 'og-row',
-      el('div', 'og-c-title', el('div', 'og-rank', String(i + 1)), thumb(r, 'og-thumb'),
-        el('div', 'og-t', el('div', 'og-t-name', r.title), r.published ? el('div', 'og-t-date', day(r.published)) : null)),
-      el('div', 'og-c-num', r.avgMs == null ? '' : clock(r.avgMs), r.avgPct == null ? null : el('span', 'og-pct', `(${r.avgPct.toFixed(1)}%)`)),
-      el('div', 'og-c-views', r.views == null ? '' : int(r.views))));
+    const body = rows.map((r, i) => {
+      const row = el('div', 'og-row' + (r.id && ctx.video ? ' og-clickable' : ''),
+        el('div', 'og-c-title', el('div', 'og-rank', String(i + 1)), thumb(r, 'og-thumb'),
+          el('div', 'og-t', el('div', 'og-t-name', r.title), r.published ? el('div', 'og-t-date', day(r.published)) : null)),
+        el('div', 'og-c-num', r.avgMs == null ? '' : clock(r.avgMs), r.avgPct == null ? null : el('span', 'og-pct', `(${r.avgPct.toFixed(1)}%)`)),
+        el('div', 'og-c-views', r.views == null ? '' : int(r.views)));
+      if (r.id && ctx.video) row.onclick = () => ctx.video(r.id);
+      return row;
+    });
     return el('div', 'og-top', el('div', 'og-startline'), el('h2', 'og-h18 og-top-title', 'Your top content in this period'),
       el('div', 'og-top-table', head, ...body), el('div', 'og-top-foot', button('See more', () => ctx.explore('top'))));
   }
@@ -259,6 +286,7 @@
     };
     bars.addEventListener('mousemove', (ev) => {
       const r = bars.getBoundingClientRect();
+      if (!rt.hours.length || !r.width) return;
       const i = Math.min(rt.hours.length - 1, Math.max(0, Math.floor(((ev.clientX - r.left) / r.width) * rt.hours.length)));
       [...bars.children].forEach((b, j) => b.classList.toggle('og-on', j === i));
       tip.replaceChildren(el('div', 'og-tip-date', hourText(i)), el('div', 'og-tip-val', `${int(rt.hours[i])} views`));
@@ -275,7 +303,11 @@
       el('div', 'og-sec', el('div', 'og-big', int(rt.views48)), el('div', 'og-sub', 'Views · Last 48 hours')),
       el('div', 'og-rt-chart', tip, bars, el('div', 'og-barlabels', el('span', null, '-48h'), el('span', null, 'Now'))),
       rt.top.length ? el('div', 'og-rt-top', el('div', 'og-rt-head', el('span', null, 'Top content'), el('span', null, 'Views')),
-        ...rt.top.map((v) => el('div', 'og-rt-row', thumb(v, 'og-rt-thumb'), el('span', 'og-rt-name', v.title), el('span', 'og-rt-val', v.views == null ? '' : int(v.views))))) : null,
+        ...rt.top.map((v) => {
+          const row = el('div', 'og-rt-row' + (v.id && ctx.video ? ' og-clickable' : ''), thumb(v, 'og-rt-thumb'), el('span', 'og-rt-name', v.title), el('span', 'og-rt-val', v.views == null ? '' : int(v.views)));
+          if (v.id && ctx.video) row.onclick = () => ctx.video(v.id);
+          return row;
+        })) : null,
       el('div', 'og-rt-foot', button('See more', () => ctx.explore('latest'))));
   }
 
@@ -351,14 +383,22 @@
     return box;
   }
 
+  let closeOpenPicker = null;
+  document.addEventListener('click', () => { if (closeOpenPicker) closeOpenPicker(); });
+
   function periodPicker(PERIODS, cur, range, onPick, seriesEnds) {
     const list = el('div', 'og-menu');
     list.hidden = true;
     const wrap = el('div', 'og-period-wrap');
+    const close = () => {
+      list.hidden = true;
+      wrap.querySelectorAll('.og-dlg').forEach((n) => n.remove());
+      if (closeOpenPicker === close) closeOpenPicker = null;
+    };
     for (const k in PERIODS) {
       const b = el('button', k === cur ? 'og-on' : '', PERIODS[k].label);
       b.type = 'button';
-      b.onclick = () => { list.hidden = true; onPick(k); };
+      b.onclick = () => { close(); onPick(k); };
       list.append(b);
       if (PERIODS[k].gap) list.append(el('hr'));
     }
@@ -367,17 +407,25 @@
     custom.onclick = (e) => {
       e.stopPropagation();
       list.hidden = true;
+      wrap.querySelectorAll('.og-dlg').forEach((n) => n.remove());
       const mid = (ms) => { const x = new Date(ms); x.setHours(0, 0, 0, 0); return x; };
-      const d = dateDialog(mid(seriesEnds?.[0] ?? Date.now() - 27 * 864e5), mid(seriesEnds?.[1] ?? Date.now()), onPick, () => d.remove());
+      const d = dateDialog(mid(seriesEnds?.[0] ?? Date.now() - 27 * 864e5), mid(seriesEnds?.[1] ?? Date.now()), onPick, close);
       wrap.append(d);
+      closeOpenPicker = close;
       d.show();
     };
     list.append(custom);
-    const name = String(cur).startsWith('custom:') ? 'Custom' : PERIODS[cur].label;
+    const name = String(cur).startsWith('custom:') ? 'Custom' : (PERIODS[cur]?.label || PERIODS.month.label);
     const btn = el('button', 'og-period', el('span', 'og-period-range', range), el('span', 'og-period-now', name), icon('caret', 24, 'og-caret'));
     btn.type = 'button';
-    btn.onclick = (e) => { e.stopPropagation(); list.hidden = !list.hidden; };
-    document.addEventListener('click', () => { list.hidden = true; wrap.querySelector('.og-dlg')?.remove(); });
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const opening = list.hidden;
+      if (closeOpenPicker && closeOpenPicker !== close) closeOpenPicker();
+      wrap.querySelectorAll('.og-dlg').forEach((n) => n.remove());
+      list.hidden = !opening;
+      closeOpenPicker = opening ? close : null;
+    };
     wrap.append(btn, list);
     return wrap;
   }
@@ -428,8 +476,9 @@
 
   function renderOverview(root, s) {
     const { data, periodKey } = s;
+    if (!data.metrics?.length) throw new Error('no key metrics');
     const period = window.OGData.periodOf(periodKey);
-    const pts = data.metrics[0].series;
+    const pts = data.metrics[0]?.series || [];
     const range = pts.length ? rangeText(pts[0].x, pts[pts.length - 1].x) : '';
     // Years and months compare against the same number of days just before them.
     let prevRange = '';

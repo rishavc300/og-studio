@@ -13,13 +13,13 @@
   const SKIP = 'og.rebuilt.until';
 
   let skip = false;
-  try { skip = Number(sessionStorage.getItem(SKIP) || 0) > Date.now() || localStorage.getItem('og.mode') === 'rebuilt'; } catch { /* optional */ }
+  try { skip = Number(sessionStorage.getItem(SKIP) || 0) > Date.now(); } catch { /* optional */ }
   if (skip) return;
 
   function patch(cfg) {
-    const flags = cfg?.d?.()?.EXPERIMENT_FLAGS;
+    const flags = cfg?.d?.()?.EXPERIMENT_FLAGS || cfg?.data_?.EXPERIMENT_FLAGS || cfg?.get?.('EXPERIMENT_FLAGS');
     if (!flags) return;
-    const off = (k) => Object.defineProperty(flags, k, { value: false, writable: false, configurable: true, enumerable: true });
+    const off = (k) => Object.defineProperty(flags, k, { configurable: true, enumerable: true, get: () => false, set: () => {} });
     const like = Object.keys(flags).filter((k) => FLAG_LIKE.test(k) && flags[k] === true);
     const content = [...new Set([...OTHERS, ...like])].filter((k) => flags[k] === true);
     content.forEach(off);
@@ -37,13 +37,19 @@
   // Flip contentHub* channel features to DISABLED (inline prefetch, fetch, and XHR).
   // Leave analyticsHub* alone so Studio loads hub_overview where main.js renders the classic UI.
   const FEATURE = /^contentHub\w*$/;
-  const ON = /("contentHub\w*"\s*:\s*\{\s*"status"\s*:\s*")CREATOR_FEATURE_STATUS_ENABLED"/g;
+  const ON = /("contentHub\w*"\s*:\s*\{[^{}]*"status"\s*:\s*")CREATOR_FEATURE_STATUS_ENABLED"/g;
   const HUB_ON = 'CREATOR_FEATURE_STATUS_ENABLED';
   function markContent() {
     document.documentElement.dataset.ogContent = '1';
   }
-  function strip(o, depth = 0) {
-    if (!o || typeof o !== 'object' || depth > 8) return;
+  function strip(o, depth = 0, seen = new WeakSet()) {
+    if (!o || typeof o !== 'object' || depth > 8 || seen.has(o) ||
+      (typeof Node !== 'undefined' && o instanceof Node) ||
+      o === window ||
+      o instanceof ArrayBuffer ||
+      (typeof Blob !== 'undefined' && o instanceof Blob) ||
+      ArrayBuffer.isView(o)) return;
+    seen.add(o);
     const fs = o.features;
     if (fs && typeof fs === 'object') {
       for (const k of Object.keys(fs)) {
@@ -51,7 +57,7 @@
         if (FEATURE.test(k) && f && f.status === HUB_ON) { f.status = 'CREATOR_FEATURE_STATUS_DISABLED'; markContent(); }
       }
     }
-    for (const k in o) if (o[k] && typeof o[k] === 'object') strip(o[k], depth + 1);
+    for (const k in o) if (o[k] && typeof o[k] === 'object') strip(o[k], depth + 1, seen);
   }
   const guard = (fn) => function (v, ...rest) { try { strip(v); } catch { /* leave data as is */ } return fn.call(this, v, ...rest); };
   function wrapEntry(e) {
@@ -76,7 +82,7 @@
     Object.defineProperty(window, 'chunkedPrefetchResolvers', {
       configurable: true,
       get: () => wrapAll(resolvers),
-      set: (v) => { resolvers = v; },
+      set: (v) => { resolvers = wrapAll(v); },
     });
   } catch { /* optional */ }
 
@@ -86,12 +92,19 @@
     try {
       const url = typeof input === 'string' ? input : input?.url || String(input);
       if (!url.includes('/youtubei/v1/creator/') || !res.ok) return res;
+      const ct = res.headers?.get?.('content-type') || '';
+      if (ct && !/json|text/i.test(ct)) return res;
       const text = await res.clone().text();
       if (!text.includes(HUB_ON)) return res;
       ON.lastIndex = 0;
       if (!ON.test(text)) return res;
       markContent();
-      const out = new Response(text.replace(ON, '$1CREATOR_FEATURE_STATUS_DISABLED"'), { status: res.status, statusText: res.statusText, headers: res.headers });
+      const headers = typeof Headers !== 'undefined' && res.headers ? new Headers(res.headers) : res.headers;
+      if (headers && typeof headers.delete === 'function') {
+        headers.delete('content-encoding');
+        headers.delete('content-length');
+      }
+      const out = new Response(text.replace(ON, '$1CREATOR_FEATURE_STATUS_DISABLED"'), { status: res.status, statusText: res.statusText, headers });
       Object.defineProperty(out, 'url', { value: res.url });
       return out;
     } catch { return res; }
@@ -115,7 +128,9 @@
         x.ogSrc = v; x.ogOut = out;
         return out;
       }
-      if (v && typeof v === 'object' && !(v instanceof ArrayBuffer) && !(v instanceof Blob)) strip(v);
+      if (v && typeof v === 'object' && !(v instanceof ArrayBuffer) && !(typeof Blob !== 'undefined' && v instanceof Blob) && !(typeof Node !== 'undefined' && v instanceof Node) && !ArrayBuffer.isView(v)) {
+        if (x.ogStripped !== v) { strip(v); x.ogStripped = v; }
+      }
       return v;
     };
     for (const name of ['responseText', 'response']) {

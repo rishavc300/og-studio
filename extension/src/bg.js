@@ -18,16 +18,23 @@ async function check(openIfMissing) {
   return ok;
 }
 
-chrome.runtime.onInstalled.addListener((d) => check(d.reason === 'install' || d.reason === 'update'));
+async function reloadStudioTabs() {
+  try {
+    const tabs = await chrome.tabs.query({ url: 'https://studio.youtube.com/*' });
+    tabs.forEach((t) => chrome.tabs.reload(t.id).catch(() => {}));
+  } catch { /* nothing to reload */ }
+}
+
+chrome.runtime.onInstalled.addListener(async (d) => {
+  const ok = await check(d.reason === 'install' || d.reason === 'update');
+  if (ok && d.reason === 'update') await reloadStudioTabs();
+});
 chrome.runtime.onStartup.addListener(() => check(false));
 // Reload open Studio tabs here, not in the popup: Chrome's permission prompt can close
 // the popup before its code after the request runs.
 chrome.permissions.onAdded.addListener(async () => {
   if (!(await check(false))) return;
-  try {
-    const tabs = await chrome.tabs.query({ url: 'https://studio.youtube.com/*' });
-    tabs.forEach((t) => chrome.tabs.reload(t.id));
-  } catch { /* nothing to reload */ }
+  await reloadStudioTabs();
 });
 chrome.permissions.onRemoved.addListener(() => check(false));
 // Every worker start: the badge is lost when the extension is turned off and on again.

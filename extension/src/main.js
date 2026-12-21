@@ -1,8 +1,17 @@
 // OG Studio: decides when to take over the page. Any failure puts normal Studio back.
 (() => {
-  const PAGE = /^\/channel\/([^/]+)\/analytics\/hub_overview\/?$/;
+  const PAGE = /^\/channel\/([^/]+)\/analytics(?:\/(hub_(overview|content|audience|revenue|trends)|tab-(overview|content|audience|earn_revenue|trends)(?:\/period-[^/]+)?))?\/?$/;
   const ON = 'og-active';
-  let root = null, token = 0, activeHref = '', resizeFn = null;
+  let root = null, token = 0, activeHref = '', activeChannel = null, failedHref = '', resizeFn = null;
+
+  const tabFromPath = (seg) => {
+    if (!seg) return 'Overview';
+    if (/content/.test(seg)) return 'Content';
+    if (/audience/.test(seg)) return 'Audience';
+    if (/revenue/.test(seg)) return 'Revenue';
+    if (/trends/.test(seg)) return 'Trends';
+    return 'Overview';
+  };
 
   const store = {
     get() { try { return localStorage.getItem('og.period'); } catch { return null; } },
@@ -22,15 +31,23 @@
   }, 60000);
 
   function stop() {
+    ++token;
     document.documentElement.classList.remove(ON);
     root?.remove();
-    root = null; resizeFn = null;
+    root = null; resizeFn = null; activeChannel = null; liveChannel = null; liveCtx = null; tabCache = null;
   }
 
-  // Reuses Studio's own buttons so these keep working however YouTube routes them.
-  function clickReal(text) {
-    const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === text && !x.closest('#og-root'));
-    if (b) b.click();
+  // Reuses Studio's own buttons/tabs so these keep working however YouTube routes them.
+  function clickReal(...names) {
+    const wants = names.map((x) => x.toLowerCase());
+    const nodes = document.querySelectorAll('button, [role="button"], tp-yt-paper-tab, yt-tab-shape, a');
+    for (const el of nodes) {
+      if (el.closest('#og-root')) continue;
+      const t = (el.textContent || '').trim().toLowerCase();
+      const a = (el.getAttribute('aria-label') || '').trim().toLowerCase();
+      if (wants.includes(t) || wants.includes(a)) { el.click(); return true; }
+    }
+    return false;
   }
   let state = { tab: 'Overview', sub: null };
   let tabCache = null;
@@ -55,13 +72,18 @@
     const { OGData, OGUI, OGTabs } = window;
     const ctx = {
       periodKey, PERIODS: OGData.PERIODS,
-      onPeriod: (k) => { store.set(k); root.classList.add('og-busy'); load(channelId, k); },
-      onTab: (t) => { state = { tab: t, sub: null }; root.classList.add('og-busy'); load(channelId, periodKey); },
-      onSub: (k) => { state.sub = k; if (tabCache) window.OGTabs.render(root, { ...ctx, data: tabCache, tab: state.tab, sub: k }); },
-      goTab: (t) => { state = { tab: t, sub: null }; load(channelId, periodKey); },
-      advanced: () => clickReal('Advanced mode'),
-      onAsk: () => clickReal('Ask Studio'),
-      research: () => clickReal('Research'),
+      onPeriod: (k) => { store.set(k); tabCache = null; root?.classList.add('og-busy'); load(channelId, k); },
+      onTab: (t) => { state = { tab: t, sub: null }; tabCache = null; root?.classList.add('og-busy'); load(channelId, periodKey); },
+      onSub: (k) => {
+        state.sub = k;
+        if (!tabCache || tabCache.tab !== state.tab || tabCache.channelId !== channelId || tabCache.periodKey !== periodKey || !root) return;
+        try { window.OGTabs.render(root, { ...ctx, data: tabCache.data, tab: state.tab, sub: k }); }
+        catch (e) { console.warn('[OG Studio] showing normal Studio:', e); failedHref = location.href; stop(); }
+      },
+      goTab: (t) => { state = { tab: t, sub: null }; tabCache = null; load(channelId, periodKey); },
+      advanced: () => { if (!clickReal('Advanced mode')) go(exploreUrl(channelId, periodKey, 'key')); },
+      onAsk: () => { clickReal('Ask Studio'); },
+      research: (q) => { if (clickReal('Research', 'Trends', 'Inspiration')) return; go(`/channel/${channelId}/analytics/hub_research` + (q ? `?query=${encodeURIComponent(q)}` : '')); },
       explore: (kind, card) => go(exploreUrl(channelId, periodKey, kind, card)),
       video: (id) => go(`/video/${id}/analytics/tab-overview/period-default`),
       onResize: (fn) => { resizeFn = fn; },
@@ -74,25 +96,47 @@
         OGUI.render(root, { ...ctx, data });
         liveChannel = channelId; liveCtx = ctx;
       } else {
-        const data = await OGData.getTab(channelId, periodKey, state.tab);
+        let data = await OGData.getTab(channelId, periodKey, state.tab);
         if (mine !== token || !root) return;
-        tabCache = data;
+        if (state.tab === 'Revenue' && data.monetized === false) {
+          state = { tab: 'Overview', sub: null };
+          const ov = await OGData.getOverview(channelId, periodKey);
+          if (mine !== token || !root) return;
+          root.classList.remove('og-busy');
+          OGUI.render(root, { ...ctx, data: ov });
+          liveChannel = channelId; liveCtx = ctx;
+          return;
+        }
+        tabCache = { tab: state.tab, channelId, periodKey, data };
         root.classList.remove('og-busy');
         OGTabs.render(root, { ...ctx, data, tab: state.tab, sub: state.sub });
       }
     } catch (e) {
       console.warn('[OG Studio] showing normal Studio:', e);
-      if (mine === token) stop();
+      if (mine === token) { failedHref = location.href; stop(); }
     }
   }
 
-  function start(channelId) {
+  function isDark() {
+    if (document.documentElement.hasAttribute('dark')) return true;
+    return /DARK/.test(window.ytcfg?.get?.('INNERTUBE_CONTEXT')?.client?.userInterfaceTheme || '') && !document.documentElement.hasAttribute('light');
+  }
+
+  function syncDark() {
+    if (!root) return;
+    root.classList.toggle('og-dark', isDark());
+  }
+
+  function start(channelId, routeSeg) {
     const host = document.querySelector('main#main');
     if (!host || !window.ytcfg) return false;
+    activeChannel = channelId;
+    tabCache = null;
+    state = { tab: tabFromPath(routeSeg), sub: null };
     document.documentElement.classList.add(ON);
     root = window.OGUI.el('div', 'og-root');
     root.id = 'og-root';
-    if (/DARK/.test(window.ytcfg.get('INNERTUBE_CONTEXT')?.client?.userInterfaceTheme || '')) root.classList.add('og-dark');
+    syncDark();
     root.append(window.OGUI.el('div', 'og-loading', 'Loading…'));
     host.append(root);
     const saved = store.get();
@@ -101,39 +145,34 @@
   }
 
   function renameNav() {
-    if (!location.pathname.includes('/analytics')) return;
-    for (const a of document.querySelectorAll('a[href*="/analytics/hub_overview"]')) {
+    for (const a of document.querySelectorAll('a[href*="/analytics"]')) {
+      if (a.closest('#og-root')) continue;
+      if (!a.closest('ytcp-navigation-drawer, tp-yt-paper-icon-item, nav, #navigation-menu')) continue;
       const w = document.createTreeWalker(a, NodeFilter.SHOW_TEXT);
       for (let n = w.nextNode(); n; n = w.nextNode()) if (n.nodeValue.trim() === 'Insights') n.nodeValue = n.nodeValue.replace('Insights', 'Analytics');
     }
-    const native = document.documentElement.dataset.ogNative === '1';
-    if ((root || native) && document.title.startsWith('Channel insights')) document.title = document.title.replace('Channel insights', 'Channel analytics');
-    if (native) for (const h of document.querySelectorAll('main#main h1.page-title')) if (h.textContent.trim() === 'Channel insights') h.textContent = 'Channel analytics';
+    if (root && document.title.startsWith('Channel insights')) document.title = document.title.replace('Channel insights', 'Channel analytics');
   }
 
-  // If Studio's own old page never shows up, stand down for an hour: Analytics gets the rebuilt
-  // page, Content gets YouTube's current page.
-  const NATIVE = /^\/channel\/([^/]+)\/analytics\/tab-[^/]+(\/period-[^/]+)?\/?$/;
+  // If Studio's own old Content page never shows up, stand down for an hour so YouTube's current Content page loads.
   const LIST = /^\/channel\/[^/]+\/(videos|content)(\/|$)/;
-  const waited = { analytics: 0, content: 0 }, seen = {};
+  const waited = { content: 0 }, seen = {};
   function watchNative() {
     if (document.hidden) return;
     const ds = document.documentElement.dataset, path = location.pathname;
-    const m = ds.ogNative === '1' && path.match(NATIVE);
-    const kind = m ? 'analytics' : ds.ogContent === '1' && LIST.test(path) ? 'content' : null;
-    if (!kind || seen[kind]) return;
-    if (document.querySelector(m ? 'yta-screen' : 'ytcp-content-section')?.getBoundingClientRect().height > 200) { seen[kind] = true; return; }
-    waited[kind] += 400;
-    if (waited[kind] < 30000) return;
+    if (!LIST.test(path)) { waited.content = 0; return; }
+    if (ds.ogContent !== '1' || seen.content) return;
+    if (document.querySelector('ytcp-content-section, ytcp-video-section')?.getBoundingClientRect().height > 200) { seen.content = true; return; }
+    waited.content += 400;
+    if (waited.content < 30000) return;
     try { sessionStorage.setItem('og.rebuilt.until', String(Date.now() + 3600000)); } catch { /* optional */ }
-    location.replace(m ? `/channel/${m[1]}/analytics/hub_overview` : location.href);
+    location.replace(location.href);
   }
 
-  // Studio's own old page shows Revenue to every channel. Hide it on channels that never earned.
-  // The saved answer only hides the tab while the fresh check runs, so a channel that started
-  // earning since then is never bounced off its Revenue tab. A failed check leaves Studio as is.
+  // Only runs when native old Analytics mode is active (unused in v1.1.7+ hub_overview mode).
   let revChannel = null, revKnown = null;
   function checkRevenue() {
+    if (document.documentElement.dataset.ogNative !== '1') return;
     const html = document.documentElement, path = location.pathname;
     if (!path.includes('/analytics')) return;
     const ch = window.ytcfg?.get?.('CHANNEL_ID');
@@ -151,7 +190,7 @@
       });
     }
     if (revKnown === false && path.includes('/analytics/tab-earn_revenue')) {
-      location.replace(path.replace(/tab-earn_revenue/, 'tab-overview'));
+      location.replace(path.replace(/tab-earn_revenue/, 'hub_overview'));
     }
   }
 
@@ -159,10 +198,16 @@
     renameNav();
     watchNative();
     checkRevenue();
+    syncDark();
     const m = location.pathname.match(PAGE);
-    if (location.href === activeHref && (root || !m)) return;
-    if (!m) { activeHref = location.href; stop(); return; }
-    if (!root && start(m[1])) activeHref = location.href;
+    if (!m) { failedHref = ''; activeHref = location.href; if (root) stop(); return; }
+    if (location.href === failedHref) return;
+    if (root && (!root.isConnected || activeChannel !== m[1])) stop();
+    if (location.href !== activeHref) {
+      failedHref = '';
+      if (root && activeChannel === m[1]) { activeHref = location.href; return; }
+    }
+    if (!root && start(m[1], m[2])) activeHref = location.href;
   }
 
   setInterval(tick, 400);

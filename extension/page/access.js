@@ -32,8 +32,17 @@ $('allow').addEventListener('click', async () => {
 });
 
 $('open').addEventListener('click', async () => {
-  const n = await reloadStudioTabs();
-  if (!n) await chrome.tabs.create({ url: 'https://studio.youtube.com/' });
+  try {
+    const tabs = await chrome.tabs.query({ url: 'https://studio.youtube.com/*' });
+    if (tabs.length) {
+      await chrome.tabs.update(tabs[0].id, { active: true });
+      if (tabs[0].windowId != null) await chrome.windows.update(tabs[0].windowId, { focused: true });
+    } else {
+      await chrome.tabs.create({ url: 'https://studio.youtube.com/' });
+    }
+  } catch {
+    await chrome.tabs.create({ url: 'https://studio.youtube.com/' });
+  }
   if (!isTab) window.close();
 });
 
