@@ -1,17 +1,16 @@
 // OG Studio: runs before Studio starts. Turns off the flags that swap the old Channel
-// analytics and Channel content pages for the new ones, so Studio's own old pages load.
-// If this ever stops working, main.js rebuilds the old page instead.
+// content page for the new one, so Studio's own old Content page loads.
+// Analytics uses the rebuilt classic UI on hub_overview (main.js + data.js via yta_web/get_cards),
+// since YouTube's old yta_web/get_screen endpoint returns 400 FAILED_PRECONDITION.
 (() => {
-  const FLAG = 'WebFEAllStudioByChannel__enable_analytics_hub_web';
   const OTHERS = [
     'WebFEAllStudioByChannel__enable_content_hub_web',
     'WebFEAllStudioByChannel__enable_content_hub_web_oac',
     'WebFEAllStudioByChannel__enable_content_hub_drafts_shelf',
   ];
-  // Any renamed variant of the same switches (YouTube has renamed them before) is caught too.
-  const FLAG_LIKE = /__enable_(analytics|content)_hub(_|$)/;
+  // Any renamed variant of the content hub switch is caught too.
+  const FLAG_LIKE = /__enable_content_hub(_|$)/;
   const SKIP = 'og.rebuilt.until';
-  const HUB = /^(\/channel\/[^/]+\/analytics\/)hub_[^/]*\/?(explore)?\/?$/;
 
   let skip = false;
   try { skip = Number(sessionStorage.getItem(SKIP) || 0) > Date.now() || localStorage.getItem('og.mode') === 'rebuilt'; } catch { /* optional */ }
@@ -22,16 +21,9 @@
     if (!flags) return;
     const off = (k) => Object.defineProperty(flags, k, { value: false, writable: false, configurable: true, enumerable: true });
     const like = Object.keys(flags).filter((k) => FLAG_LIKE.test(k) && flags[k] === true);
-    const content = [...new Set([...OTHERS, ...like])].filter((k) => k !== FLAG && !/analytics_hub/.test(k) && flags[k] === true);
+    const content = [...new Set([...OTHERS, ...like])].filter((k) => flags[k] === true);
     content.forEach(off);
     if (content.length) document.documentElement.dataset.ogContent = '1';
-    const analytics = like.filter((k) => /analytics_hub/.test(k));
-    if (flags[FLAG] === true) analytics.push(FLAG);
-    if (!analytics.length) return;
-    analytics.forEach(off);
-    document.documentElement.dataset.ogNative = '1';
-    const m = location.pathname.match(HUB);
-    if (m) history.replaceState(history.state, '', `${m[1]}tab-overview/period-default${m[2] ? '/explore' : ''}${location.search}`);
   }
 
   function wrap(cfg) {
@@ -42,20 +34,13 @@
     patch(cfg);
   }
 
-  // Dec 2026: Studio no longer reads the flag above. It sends channels to the new page when the
-  // channel's "analyticsHubEligible" feature is ENABLED. The feature arrives in two places: inline
-  // in the first page load (chunkedPrefetchResolvers) and from creator/get_creator_channels.
-  // Mark it DISABLED in both so Studio routes to its own old Analytics page.
-  // Matched by shape (analyticsHub*, contentHub*), not one exact name, so a rename still gets caught.
-  const FEATURE = /^(analytics|content)Hub\w*$/;
-  const ON = /("(?:analytics|content)Hub\w*"\s*:\s*\{\s*"status"\s*:\s*")CREATOR_FEATURE_STATUS_ENABLED"/g;
+  // Flip contentHub* channel features to DISABLED (inline prefetch, fetch, and XHR).
+  // Leave analyticsHub* alone so Studio loads hub_overview where main.js renders the classic UI.
+  const FEATURE = /^contentHub\w*$/;
+  const ON = /("contentHub\w*"\s*:\s*\{\s*"status"\s*:\s*")CREATOR_FEATURE_STATUS_ENABLED"/g;
   const HUB_ON = 'CREATOR_FEATURE_STATUS_ENABLED';
-  function native() {
-    const d = document.documentElement.dataset;
-    if (d.ogNative === '1') return;
-    d.ogNative = '1';
-    const m = location.pathname.match(HUB);
-    if (m) history.replaceState(history.state, '', `${m[1]}tab-overview/period-default${m[2] ? '/explore' : ''}${location.search}`);
+  function markContent() {
+    document.documentElement.dataset.ogContent = '1';
   }
   function strip(o, depth = 0) {
     if (!o || typeof o !== 'object' || depth > 8) return;
@@ -63,7 +48,7 @@
     if (fs && typeof fs === 'object') {
       for (const k of Object.keys(fs)) {
         const f = fs[k];
-        if (FEATURE.test(k) && f && f.status === HUB_ON) { f.status = 'CREATOR_FEATURE_STATUS_DISABLED'; native(); }
+        if (FEATURE.test(k) && f && f.status === HUB_ON) { f.status = 'CREATOR_FEATURE_STATUS_DISABLED'; markContent(); }
       }
     }
     for (const k in o) if (o[k] && typeof o[k] === 'object') strip(o[k], depth + 1);
@@ -82,9 +67,6 @@
     } catch { /* frozen: leave it */ }
     return e;
   }
-  // Studio fills this object from the page's own scripts, sometimes through a local alias, so
-  // wrap its entries every time the page reads it (the inline data calls
-  // window.chunkedPrefetchResolvers['id-N'].resolve(...)).
   function wrapAll(obj) {
     if (obj && typeof obj === 'object') for (const k of Object.keys(obj)) wrapEntry(obj[k]);
     return obj;
@@ -108,15 +90,13 @@
       if (!text.includes(HUB_ON)) return res;
       ON.lastIndex = 0;
       if (!ON.test(text)) return res;
-      native();
+      markContent();
       const out = new Response(text.replace(ON, '$1CREATOR_FEATURE_STATUS_DISABLED"'), { status: res.status, statusText: res.statusText, headers: res.headers });
       Object.defineProperty(out, 'url', { value: res.url });
       return out;
     } catch { return res; }
   };
 
-  // Studio also loads get_creator_channels over XMLHttpRequest (e.g. after the Content page), so
-  // the same rewrite has to happen there or the switch flips back on mid-session.
   try {
     const XP = XMLHttpRequest.prototype;
     const open = XP.open;
@@ -131,7 +111,7 @@
         if (x.ogSrc === v) return x.ogOut;
         ON.lastIndex = 0;
         const out = v.replace(ON, '$1CREATOR_FEATURE_STATUS_DISABLED"');
-        if (out !== v) native();
+        if (out !== v) markContent();
         x.ogSrc = v; x.ogOut = out;
         return out;
       }

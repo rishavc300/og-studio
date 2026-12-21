@@ -83,16 +83,28 @@
     return p.custom ? { dateIdRange: p.custom } : { timePeriodType: 'ANALYTICS_TIME_PERIOD_TYPE_' + p.type };
   };
 
-  function getScreen(channelId, periodKey, tab = 'OVERVIEW') {
-    return post('yta_web/get_screen', {
+  async function getScreen(channelId, periodKey, tab = 'OVERVIEW') {
+    const { cardConfigs, tab: tabLayout } = window.OGSpecs.forTab(tab, channelId);
+    const base = {
       screenConfig: {
         currency: currency(), entity: { channelId },
         timePeriod: timePeriod(periodKey),
         timeZoneOffsetSecs: -new Date().getTimezoneOffset() * 60,
       },
-      desktopState: { tabId: 'ANALYTICS_TAB_ID_' + tab },
       fetchingType: 'FETCHING_TYPE_FOREGROUND',
-    });
+    };
+    let cards;
+    try {
+      cards = (await post('yta_web/get_cards', { ...base, cardConfigs })).cards || [];
+    } catch (e) {
+      if (cardConfigs.length <= 1) throw e;
+      const settled = await Promise.allSettled(cardConfigs.map((c) => post('yta_web/get_cards', { ...base, cardConfigs: [c] })));
+      cards = settled.flatMap((x) => (x.status === 'fulfilled' ? x.value.cards || [] : []));
+      if (!cards.length) throw e;
+    }
+    return tabLayout
+      ? { cards, layout: { desktopLayout: { tabs: [tabLayout] } } }
+      : { cards };
   }
 
   // Revenue shows on monetized channels, and on channels that lost monetization after earning.
