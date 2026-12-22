@@ -91,7 +91,8 @@
     const W = host.clientWidth;
     if (W < 60) return;
     const clean = pts.map((p) => ({ x: p.x, y: Number.isFinite(p.y) ? p.y : 0 }));
-    const uploads = (opts.uploads || []).filter((t) => t >= clean[0].x && t <= clean[clean.length - 1].x + 864e5);
+    const endPad = monthly ? 32 * 864e5 : 864e5;
+    const uploads = (opts.uploads || []).filter((t) => t >= clean[0].x && t < clean[clean.length - 1].x + endPad);
     const band = uploads.length ? 30 : 0;
     const L = 20, T = 16, PH = band ? 108 : 114, H = T + PH + band + 24;
     const ys = clean.map((p) => p.y);
@@ -151,17 +152,20 @@
       t.textContent = edge ? fitEnd(full, Math.max(0, gap / 2 - 3)) : full;
       s.append(t, svg('line', { x1: X(k), x2: X(k), y1: axisY, y2: axisY + 6, class: 'og-base' }));
     });
-    // Upload markers: one box per video, nearby uploads merge into a count.
+    // Upload markers: snap each upload to its day/month point, clamp inside the plot before grouping,
+    // and merge any markers within 21px so 16px boxes never collide or stack at the right edge.
     if (band) {
-      const span = clean[n].x - clean[0].x || 1;
       const groups = [];
+      let idx0 = 0;
       for (const t of [...uploads].sort((a, b) => a - b)) {
-        const x = n === 0 ? L + PW / 2 : L + ((t - clean[0].x) / span) * PW;
+        while (idx0 < n && clean[idx0 + 1].x <= t) idx0++;
+        const cx = Math.min(Math.max(X(idx0), L + 8), L + PW - 8);
         const g = groups[groups.length - 1];
-        if (g && x - g.x0 < 21) { g.n++; g.x = (g.x0 + x) / 2; } else groups.push({ x, x0: x, n: 1 });
+        if (g && cx - g.x < 21) g.n++;
+        else groups.push({ x: cx, n: 1 });
       }
       for (const g of groups) {
-        const bx = Math.min(Math.max(g.x - 8, L), L + PW - 16), by = T + PH + 7;
+        const bx = g.x - 8, by = T + PH + 7;
         s.append(svg('rect', { x: bx, y: by, width: 16, height: 16, rx: 2, class: 'og-mk' }));
         if (g.n === 1) s.append(svg('path', { d: `M${bx + 5.5} ${by + 3.5}v9l6-4.5z`, class: 'og-mk-p' }));
         else { const t = svg('text', { x: bx + 8, y: by + 12, class: 'og-mk-t', 'text-anchor': 'middle' }); t.textContent = g.n > 9 ? '9+' : String(g.n); s.append(t); }

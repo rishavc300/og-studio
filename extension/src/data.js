@@ -446,7 +446,7 @@
 
   function readUploads(card) {
     const vids = videoMap(card);
-    return (card?.keyMetricCardData?.recentVideoIds || []).map((id) => vids[id]?.published).filter(Boolean);
+    return [...new Set(card?.keyMetricCardData?.recentVideoIds || [])].map((id) => vids[id]?.published).filter(Boolean);
   }
 
   function readAnalyses(card) {
