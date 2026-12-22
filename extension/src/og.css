@@ -378,6 +378,88 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
 .og-no-revenue #earn_revenue,
 .og-no-revenue #key-metric-blocks > #TOTAL_ESTIMATED_EARNINGS-tab { display: none !important; }
 
+/* ---------- v1.2.0: Video analytics (long-form + Shorts) ---------- */
+.og-vpage { min-width: 0; }
+.og-vtitle { display: flex; align-items: baseline; gap: 12px; max-width: 1232px; margin: 16px 24px 0; min-width: 0; }
+.og-vtitle-name { flex: 0 1 auto; min-width: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--t1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.og-vtitle-sub { flex: none; font-size: 13px; line-height: 20px; color: var(--t2); white-space: nowrap; }
+.og-vtitle + .og-tabbody { margin-top: 20px; }
+.og-vstack { --tc: rgb(91,84,213); display: flex; flex-direction: column; gap: 24px; margin: 12px 12px 24px; min-width: 0; }
+.og-main > .og-keycard + .og-vstack { margin-top: 12px; }
+
+/* Realtime card: 48 hours / 60 minutes switch, and traffic-source rows (no thumbnail). */
+.og-rt-tog { display: inline-flex; margin: 10px 0 2px; padding: 2px; border-radius: 16px; background: var(--tone); border: 1px solid var(--bd); }
+#og-root .og-rt-tog button { height: 26px; padding: 0 12px; border-radius: 13px; font-size: 12px; line-height: 26px; font-weight: 500; color: var(--t2); white-space: nowrap; }
+#og-root .og-rt-tog button:hover { color: var(--t1); }
+#og-root .og-rt-tog button.og-on { background: var(--bg); color: var(--t1); box-shadow: 0 0 0 1px var(--bd); }
+html[dark] #og-root .og-rt-tog button.og-on, #og-root.og-dark .og-rt-tog button.og-on { background: rgba(255,255,255,.14); }
+#og-root .og-rt-tog button:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+#og-root .og-rt-top[hidden] { display: none; }
+.og-rt-src { height: 36px; cursor: default; }
+.og-rt-src .og-rt-name { font-size: 13px; line-height: 20px; }
+
+/* Five key tiles (monetized Shorts): keep every number on one line, scroll cleanly when narrow. */
+.og-keycard.og-v5 { overflow-x: auto; }
+.og-keycard.og-v5 .og-metrics { min-width: 620px; }
+#og-root .og-keycard.og-v5 .og-metric { padding-left: 4px; padding-right: 4px; }
+.og-keycard.og-v5 .og-metric-label { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.og-keycard.og-v5 .og-metric-total { font-size: 22px; white-space: nowrap; }
+.og-keycard.og-v5 .og-metric-delta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* Audience retention curve */
+.og-vret { min-width: 0; }
+.og-vret-stats { display: flex; flex-wrap: wrap; gap: 8px 40px; padding: 4px 0 14px; }
+.og-vret-stat { min-width: 0; }
+.og-vret-num { font-size: 24px; line-height: 32px; font-weight: 700; color: var(--t1); }
+.og-vret-cap { font-size: 12px; line-height: 18px; color: var(--t2); }
+.og-vret-badge { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; margin: 0 0 14px; padding: 5px 12px 5px 10px; border-radius: 16px; background: var(--tone); border: 1px solid var(--bd); font-size: 13px; line-height: 20px; color: var(--t2); }
+.og-vret-badge b { font-weight: 500; color: var(--t1); }
+.og-vret-pip { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tc, var(--ac)); }
+.og-vret-chart { position: relative; width: 100%; min-width: 0; cursor: crosshair; }
+.og-vret-svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+.og-vret-grid { stroke: var(--bd); stroke-width: 1; shape-rendering: crispEdges; }
+.og-vret-base { stroke: var(--t2); stroke-width: 1; shape-rendering: crispEdges; }
+.og-vret-100 { stroke: var(--t2); stroke-dasharray: 4 4; opacity: .7; }
+.og-vret-ax { fill: var(--t2); font-size: 12px; }
+.og-vret-intro { fill: var(--tc, var(--ac)); opacity: .07; }
+html[dark] #og-root .og-vret-intro, #og-root.og-dark .og-vret-intro { opacity: .16; }
+.og-vret-area { fill: var(--tc, var(--ac)); opacity: .12; stroke: none; }
+.og-vret-line { fill: none; stroke: var(--tc, var(--ac)); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.og-vret-cursor { stroke: var(--t2); stroke-width: 1; shape-rendering: crispEdges; pointer-events: none; }
+.og-vret-dot { fill: var(--bg); stroke: var(--tc, var(--ac)); stroke-width: 2; pointer-events: none; }
+#og-root .og-vret-tip { top: -6px; padding: 8px 12px; border-radius: 8px; }
+#og-root .og-vret-tip .og-tip-date { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--t2); }
+#og-root .og-vret-tip .og-tip-val { margin-top: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--t1); }
+.og-vret-moments { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--bd); }
+.og-vret-mhead { padding-bottom: 6px; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--t2); }
+.og-vret-moment { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 36px; font-size: 14px; line-height: 20px; }
+.og-vret-mname { min-width: 0; color: var(--t1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.og-vret-mtime { flex: none; color: var(--t2); font-variant-numeric: tabular-nums; }
+
+/* Likes (vs. dislikes) */
+.og-vlikes { min-width: 0; }
+.og-vlikes-big { font-size: 32px; line-height: 40px; font-weight: 700; color: var(--t1); }
+.og-vlikes-cap { padding-bottom: 16px; font-size: 13px; line-height: 20px; color: var(--t2); }
+.og-vlikes-bar { display: flex; gap: 2px; height: 12px; border-radius: 6px; overflow: hidden; background: var(--tone); }
+.og-vlikes-bar i { display: block; height: 100%; min-width: 3px; }
+i.og-vlikes-up { background: var(--tc, var(--ac)); }
+i.og-vlikes-down { background: var(--t2); opacity: .45; }
+.og-vlikes-legend { display: flex; gap: 20px; padding-top: 12px; font-size: 13px; line-height: 20px; color: var(--t2); }
+.og-vlikes-legend span { display: inline-flex; align-items: center; gap: 8px; }
+.og-vlikes-legend i { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.og-vlikes-counts { padding-top: 10px; font-size: 14px; line-height: 20px; color: var(--t1); font-variant-numeric: tabular-nums; }
+
+/* Stayed to watch vs Swiped away (Shorts) */
+.og-stack-vtr i:only-child { border-radius: 6px; }
+
+/* A report that failed to load: quiet, compact, never a misleading "no data". */
+.og-card.og-vfail { padding: 20px 24px 22px; }
+.og-rail > .og-card.og-vfail { padding: 14px 16px 16px; }
+.og-vfail-msg, .og-vfail .og-empty { padding: 6px 0 0; min-height: 0; font-size: 14px; line-height: 20px; color: var(--t2); text-align: left; }
+.og-c.og-vfail:has(> .og-empty:last-child), .og-c.og-vfail:has(> .og-vfail-msg:last-child) { padding-bottom: 22px; }
+.og-main > .og-vkeyfail { margin: 24px 12px 12px; }
+.og-tabbody > .og-vkeyfail { margin: 0 0 24px; }
+
 /* Responsive layout overrides (kept last so they win the cascade). */
 @media (max-width: 1100px) {
   .og-cols { grid-template-columns: minmax(0, 1fr); }
@@ -397,4 +479,6 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
   .og-thumb { width: 80px; height: 45px; }
   .og-keycard { overflow-x: auto; }
   .og-rail { padding-left: 12px; }
+  .og-vtitle { margin: 12px 12px 0; flex-wrap: wrap; gap: 0 12px; }
+  .og-vret-stats { gap: 8px 24px; }
 }

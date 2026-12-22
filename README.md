@@ -2,7 +2,7 @@
 
 [![Chrome Web Store users](https://img.shields.io/chrome-web-store/users/bgbcbjlpkpmledpkkbgbhfhfjcliedpe?label=users)](https://chromewebstore.google.com/detail/og-studio/bgbcbjlpkpmledpkkbgbhfhfjcliedpe) [![Chrome Web Store version](https://img.shields.io/chrome-web-store/v/bgbcbjlpkpmledpkkbgbhfhfjcliedpe)](https://chromewebstore.google.com/detail/og-studio/bgbcbjlpkpmledpkkbgbhfhfjcliedpe)
 
-A Chrome extension that brings back the classic **Channel analytics** and **Channel content** pages in YouTube Studio, for channels that were moved to the new layout.
+A Chrome extension that brings back the classic **Channel analytics**, **Video analytics** (long-form videos and Shorts) and **Channel content** pages in YouTube Studio, for channels that were moved to the new layout.
 
 ![Classic Channel analytics page, shown with made-up sample data](docs/overview.png)
 
@@ -22,7 +22,7 @@ Nothing is imitated on this path, so it behaves exactly like the old page.
 
 ### Backup page
 
-Flags can change without warning, so there is a fallback. If the flag disappears, or the classic page doesn't render within 30 seconds, OG Studio redraws Channel analytics itself from Studio's data (`extension/src/ui.js`, `tabs.js`). If that data fails too, you get normal Studio.
+Flags can change without warning, so there is a fallback. If the flag disappears, or the classic page doesn't render within 30 seconds, OG Studio redraws Channel analytics and classic Video analytics (long-form videos and Shorts: Overview, Reach, Engagement, Audience and Revenue) itself from Studio's data (`extension/src/ui.js`, `tabs.js`, `video.js`). If that data fails too, you get normal Studio.
 
 The Content page has no redraw. If it fails, you get YouTube's current Content page.
 
@@ -34,7 +34,7 @@ Studio's old code can show Revenue on channels that never earned anything. OG St
 
 Get it from the [Chrome Web Store](https://chromewebstore.google.com/detail/og-studio/bgbcbjlpkpmledpkkbgbhfhfjcliedpe).
 
-Or install it by hand: download `OG-Studio-1.1.8.zip` from [Releases](https://github.com/rishavc300/og-studio/releases), unzip it, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the folder.
+Or install it by hand: download `OG-Studio-1.2.0.zip` from [Releases](https://github.com/rishavc300/og-studio/releases), unzip it, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the folder.
 
 ## Not working?
 
@@ -48,7 +48,7 @@ If Studio still shows the new layout, Chrome's site access for OG Studio is prob
 | `extension/src/bg.js`, `extension/page/` | Toolbar popup and check that Chrome lets OG Studio run on Studio |
 | `extension/src/main.js` | Revenue rule, watchdog, and starting the backup page |
 | `extension/src/data.js` | Reads Studio's data for the backup page |
-| `extension/src/ui.js`, `tabs.js`, `og.css` | The backup page |
+| `extension/src/ui.js`, `tabs.js`, `video.js`, `og.css` | The backup pages (Channel analytics and Video analytics) |
 | `tests/early.test.js` | Tests for `early.js`: `node tests/early.test.js` |
 
 ## Known limits

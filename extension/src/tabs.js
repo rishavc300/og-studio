@@ -25,8 +25,9 @@
       case 'DEVICE_PLATFORM_TYPE': return DEVICE[v] || v;
       case 'COUNTRY': return safe((x) => region.of(x), v, v);
       case 'ADTYPES': return AD[v] || v;
-      case 'EARNINGS_SOURCE_ALL': return { ADS: 'Watch Page ads', YOUTUBE_RED: 'YouTube Premium', TRANSACTIONS_MEMBERSHIP: 'Memberships', TRANSACTIONS_SUPER_CHAT: 'Super Chat', TRANSACTIONS_SUPER_STICKERS: 'Super Stickers', TRANSACTIONS_SUPER_THANKS: 'Super Thanks', SHOPPING: 'Shopping' }[v] || v;
+      case 'EARNINGS_SOURCE_ALL': return { ADS: 'Watch Page ads', YOUTUBE_RED: 'YouTube Premium', TRANSACTIONS_MEMBERSHIP: 'Memberships', TRANSACTIONS_SUPER_CHAT: 'Super Chat', TRANSACTIONS_SUPER_STICKERS: 'Super Stickers', TRANSACTIONS_SUPER_THANKS: 'Super Thanks', SHOPPING: 'Shopping', SHORTS_FEED_ADS_REVENUE: 'Shorts Feed ads' }[v] || v;
       case 'EARNINGS_SOURCE_GROUPED': return { WATCH_PAGE_ADS: 'Watch Page ads', SHORTS_FEED_ADS: 'Shorts Feed ads', MEMBERSHIPS: 'Memberships', SUPERS: 'Supers', SHOPPING: 'Shopping' }[v] || v;
+      case 'AUDIENCE_LOYALTY_SEGMENT': return { RECENT: 'New viewers', OCCASIONAL: 'Casual viewers', FREQUENT: 'Regular viewers', UNKNOWN: 'Other' }[String(v).replace(/^AUDIENCE_LOYALTY_SEGMENT_/, '')] || v;
       case 'MEMBERS_PRICE_LEVEL': {
         const p = String(v).replace(/^[^#]+#/, '');
         const n = Number(p);
@@ -41,7 +42,8 @@
       case 'MONTH': {
         const y = +String(v).slice(0, 4), m = +String(v).slice(4, 6) - 1;
         const name = new Date(y, m, 1).toLocaleDateString('en-US', { month: 'long' });
-        return now.getFullYear() === y && now.getMonth() === m ? `${name} (ongoing)` : name;
+        const t = now || new Date();
+        return t.getFullYear() === y && t.getMonth() === m ? `${name} (ongoing)` : name;
       }
       default: return String(v);
     }
@@ -97,10 +99,11 @@
     const mtype = t?.metricColumns?.[0]?.metric?.type;
     const asPct = !!t?.metricColumns?.[0]?.metric?.asPercentagesOfTotal;
     const ent = entityMaps(c);
-    let rows = tableRows(t).filter((r) => r.values[0] != null);
-    const total = opts.pctOfTotal ? rows.reduce((a, r) => a + r.values[0], 0) : 0;
+    // Numbers can arrive as strings (int64); anything that is not a real number is dropped, never shown as NaN.
+    let rows = tableRows(t).filter((r) => r.values[0] != null && r.values[0] !== '').map((r) => ({ ...r, v: Number(r.values[0]) })).filter((r) => Number.isFinite(r.v));
+    const total = opts.pctOfTotal ? rows.reduce((a, r) => a + r.v, 0) : 0;
     rows = rows.map((r) => {
-      const v = r.values[0];
+      const v = r.v;
       const vid = type === 'VIDEO' ? ent.videos[r.dim] : null;
       const base = { label: vid ? vid.title : label(type, r.dim, now), value: v, rawDim: r.dim };
       if (vid) base.thumb = vid.thumb;
@@ -118,11 +121,11 @@
     return card(title, sub, rows.length ? barRows(rows, opts.barMax, s?.video) : empty(opts.empty || 'Nothing to show for these dates'), seeMore(s, c));
   }
 
-  function trafficCard(c, sub, s) {
+  function trafficCard(c, sub, s, title = 'How viewers find your content') {
     const { el, svg } = U();
     let rows = rowsFrom(c, D().tableOf(c), { pctOfTotal: true });
     const top = rows.slice(0, 5), rest = rows.slice(5).reduce((a, r) => a + r.value, 0);
-    if (!rows.length) return card('How viewers find your content', sub, empty('Nothing to show for these dates'), seeMore(s, c));
+    if (!rows.length) return card(title, sub, empty('Nothing to show for these dates'), seeMore(s, c));
     const list = rest > 0 ? [...top, { label: 'Others', value: rest, text: rest.toFixed(1) + '%', grey: true }] : top;
     const W = 554, R = 70, r0 = 50, cx = W / 2, cy = 70, s0 = svg('svg', { viewBox: `0 0 ${W} 140`, width: W, height: 140, class: 'og-svg' });
     let a0 = -Math.PI / 2;
@@ -141,7 +144,7 @@
       seg.style.fill = fill;
       s0.append(seg); a0 = a1;
     });
-    return card('How viewers find your content', sub, [el('div', 'og-donut', s0, el('div', 'og-donut-c', 'Traffic Sources')), ...barRows(list, undefined, s?.video)], seeMore(s, c));
+    return card(title, sub, [el('div', 'og-donut', s0, el('div', 'og-donut-c', 'Traffic Sources')), ...barRows(list, undefined, s?.video)], seeMore(s, c));
   }
 
   const SRC = [[0, 'Overall'], [1, 'External'], [2, 'YouTube search'], [3, 'Suggested videos'], [4, 'Playlists']];
@@ -183,10 +186,22 @@
     return card(title, sub, host, seeMore(s, c));
   }
 
+  const isVtr = (c) => c?.config?.stackedBarCardConfig?.metric === 'SHORTS_FEED_IMPRESSIONS_VTR';
   function stacked(c, title, sub, s) {
     const { el } = U();
     const o = c.stackedBarCardData?.overviewCardData;
     const v = o?.values;
+    // Shorts: one number, the % of feed impressions that stayed to watch; the rest swiped away.
+    if (isVtr(c)) {
+      const pct = Number(v?.[0]);
+      if (!v?.length || !Number.isFinite(pct)) return card(title, sub, empty('Nothing to show for these dates'), seeMore(s, c));
+      const stay = Math.min(100, Math.max(0, pct)), parts = [['Stayed to watch', stay, 'var(--tc, rgb(91,84,213))'], ['Swiped away', 100 - stay, 'var(--bd)']];
+      const txt = (x) => (Math.round(x * 10) / 10) + '%';
+      return card(title, sub, [
+        el('div', 'og-stack og-stack-vtr', ...parts.filter((p) => p[1] > 0).map(([, x, col]) => { const b = el('i'); b.style.flex = String(x); b.style.background = col; return b; })),
+        ...parts.map(([name, x, col]) => { const dot = el('i'); dot.style.background = col; return el('div', 'og-legend', dot, el('span', null, name), el('b', null, txt(x))); }),
+      ], seeMore(s, c));
+    }
     if (!v?.length) return card(title, sub, empty('Not enough data to show this report.'));
     const names = ['New viewers', 'Casual viewers', 'Regular viewers'];
     const sum = v.reduce((a, b) => a + b, 0) || 1;
@@ -249,9 +264,9 @@
 
   function demographics(c, title, sub, s) {
     const { el } = U();
-    const t = c.demographicsByContentTypeCardData?.tables?.[0]?.tableData;
+    const t = c.demographicsByContentTypeCardData?.tables?.[0]?.tableData || c.demographicsCardData?.tableData;
     if (!t?.dimensionColumns?.length || !t?.metricColumns?.length) return card(title, sub, empty('Not enough data to show this report.'));
-    const ages = D().colValues(t.dimensionColumns[0]), gens = D().colValues(t.dimensionColumns[1]), vals = D().colValues(t.metricColumns[0]);
+    const ages = D().colValues(t.dimensionColumns[0]), gens = D().colValues(t.dimensionColumns[1]), vals = D().colValues(t.metricColumns[0]).map((x) => Number(x) || 0);
     if (!vals.length) return card(title, sub, empty('Not enough data to show this report.'));
     const sum = (arr, k) => arr.reduce((a, x, i) => (x === k ? a + vals[i] : a), 0);
     const scale = vals.reduce((a, b) => a + b, 0) > 2 ? 1 : 100;
@@ -469,7 +484,7 @@
         return table(c, d ? d.toLowerCase().replace(/_/g, ' ').replace(/^./, (x) => x.toUpperCase()) : '', P, s, { barMax: 146 });
       }
       case 'TABLE_CAROUSEL': return carousel(c, view === 'SHORTS' ? 'How viewers find your Shorts' : 'How viewers find your videos', joinSub('Views', P), s);
-      case 'STACKED_BAR': if (view === 'SHORTS') return card('How viewers engaged', P, empty('Nothing to show for these dates'), seeMore(s, c)); return stacked(c, 'Audience by watch behavior', joinSub('Monthly audience', range ? range.split('–').pop().trim() : P), s);
+      case 'STACKED_BAR': if (isVtr(c)) return stacked(c, 'How viewers engaged', P, s); if (view === 'SHORTS') return card('How viewers engaged', P, empty('Nothing to show for these dates'), seeMore(s, c)); return stacked(c, 'Audience by watch behavior', joinSub('Monthly audience', range ? range.split('–').pop().trim() : P), s);
       case 'AUDIENCE_ONLINE': return heat(c, 'When your viewers are on YouTube', joinSub(`Your local time (GMT ${tz()})`, P));
       case 'DEMOGRAPHICS_BY_CONTENT_TYPE': return demographics(c, 'Age and gender', joinSub('Views', P), s);
       case 'MULTI_TABLE': return multiTable(c, 'Popular with different audiences', joinSub('Views', P), s);
@@ -550,6 +565,10 @@
       el('div', 'og-trends-t', 'New videos to inspire you', makeToggle(fillV, v.length)), vHost);
   }
 
+  const FAIL = "Couldn't load this report.";
+  const failCard = () => U().el('div', 'og-c og-vfail', U().el('div', 'og-vfail-msg', FAIL));
+  const anyFailed = (f) => !!f && (typeof f !== 'object' || (Array.isArray(f) ? f.length > 0 : Object.values(f).some(Boolean)));
+
   function render(root, s) {
     const { el, keyCard, shell } = U();
     const { data, tab } = s;
@@ -563,12 +582,12 @@
     const subs = tab === 'Content' ? CONTENT_SUBS : tab === 'Revenue' ? REV_SUBS : null;
     const defKey = tab === 'Content' ? 'CONTENT_ANALYSIS_TYPE_VIDEO' : tab === 'Revenue' ? 'MONETIZATION_TYPE_ALL' : 'MAIN';
     const key = s.sub || defKey;
-    const liveLayouts = (data.layouts || []).filter((x) => [...x.top, ...x.left, ...x.right].some((c) => c && !c.isHidden));
+    const liveLayouts = (data.layouts || []).filter((x) => [...x.top, ...x.left, ...x.right].some((c) => c && !c.isHidden && !c.isFailed));
     const pool = liveLayouts.length ? liveLayouts : (data.layouts || []);
     const L = pool.find((x) => x.key === key) || data.layouts?.find((x) => x.key === key) || pool[0];
     if (!L) {
       s.onResize?.(null);
-      shell(root, { ...s, active: tab, range: '', monetized: data.monetized }, empty('Nothing to show for these dates'));
+      shell(root, { ...s, active: tab, range: '', monetized: data.monetized }, empty(anyFailed(data.failed) ? FAIL : 'Nothing to show for these dates'));
       return;
     }
     const view = (L.key || '').replace('CONTENT_ANALYSIS_TYPE_', '').replace('MONETIZATION_TYPE_', '');
@@ -602,17 +621,25 @@
       SUPERS_AND_GIFTS: { left: [['How Supers & gifts make money', joinSub('Estimated', P)]], right: [] },
       AFFILIATE_SHOPPING: { left: [['How much you’re earning', 'Earned revenue · Last 6 months'], ['Top earning content', joinSub('Estimated', P)]], right: [['Top affiliate products', joinSub('Estimated', P)], ['Top sellers', joinSub('Estimated', P)]] },
     }[view];
-    const r1 = (c) => render1(c, s, P, range, view);
+    // One broken or failed card becomes a small "couldn't load" card; it never takes the whole tab down or shows a fake empty state.
+    const guard = (c, ov) => {
+      if (c?.isFailed && !c.isHidden) return failCard();
+      try { return render1(c, s, P, range, view, ov); } catch (e) { console.warn('[OG Studio]', e); return failCard(); }
+    };
+    const r1 = (c) => guard(c);
     const tops = L.top.filter((c) => c && c !== kc).map(r1).filter(Boolean);
     if (tops.length) body.append(L.row ? el('div', 'og-toprow', ...tops) : el('div', 'og-colstack', ...tops));
-    const left = L.left.map((c, i) => render1(c, s, P, range, view, OV?.left?.[i])).filter(Boolean);
-    const right = L.right.map((c, i) => render1(c, s, P, range, view, OV?.right?.[i])).filter(Boolean);
+    const left = L.left.map((c, i) => guard(c, OV?.left?.[i])).filter(Boolean);
+    const right = L.right.map((c, i) => guard(c, OV?.right?.[i])).filter(Boolean);
     if (left.length || right.length) body.append(el('div', 'og-2col', el('div', 'og-colstack', ...left), el('div', 'og-colstack', ...right)));
-    const shown = subs?.filter(([k]) => pool.some((x) => x.key === k));
+    // Every card missing because the requests failed: say so instead of leaving a blank tab.
+    if (!body.children.length && anyFailed(data.failed)) body.append(failCard());
+    const nonHidden = (data.layouts || []).filter((x) => [...x.top, ...x.left, ...x.right].some((c) => c && !c.isHidden));
+    const shown = subs?.filter(([k]) => k === L.key || nonHidden.some((x) => x.key === k));
     const page = el('div', null, subs ? chipRow(shown, L.key, s.onSub, tab === 'Content' ? 'og-subchips og-sep-last' : 'og-subchips') : el('div', 'og-gap24'), body);
     shell(root, { ...s, active: tab, range, ends, monetized: data.monetized }, page);
     key1?.start();
   }
 
-  window.OGTabs = { render };
+  window.OGTabs = { render, kit: { card, note, seeMore, empty, failCard, chipRow, barRows, rowsFrom, table, trafficCard, carousel, funnel, demographics, stacked, formats, retention, revenuePerf, label, joinSub, FMT, STACK } };
 })();

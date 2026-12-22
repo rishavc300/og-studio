@@ -4,7 +4,8 @@
 
   function hydrate(s, ch) {
     const now = String(Math.floor(Date.now() / 1000));
-    return JSON.parse(s.replaceAll('__CH__', ch).replaceAll('__NOW__', now));
+    // Function replacers: a "$" in an ID must never be read as a replacement pattern.
+    return JSON.parse(s.replaceAll('__CH__', () => ch).replaceAll('__NOW__', () => now));
   }
 
   function forTab(tabKey, channelId) {
@@ -30,5 +31,95 @@
     return { cardConfigs, tab, slots };
   }
 
-  window.OGSpecs = { forTab };
+  // Video Analytics (one video). Every config here was checked live against yta_web/get_cards,
+  // see captures/video_analytics_map_dec21.md. One invalid enum fails the whole request, so add nothing untested.
+  const NEVER = 'ANALYTICS_AUTO_UPDATE_INTERVAL_NEVER';
+  const REALTIME = 'ANALYTICS_AUTO_UPDATE_INTERVAL_REALTIME';
+  const HIDE = 'ANALYTICS_CARD_FAILURE_MODE_HIDE';
+  const FAIL_PAGE = 'ANALYTICS_CARD_FAILURE_MODE_FAIL_PAGE';
+  const VIDEO_TABS = ['OVERVIEW', 'REACH', 'ENGAGEMENT', 'AUDIENCE', 'REVENUE'];
+
+  const card = (body, failureMode = HIDE, autoUpdateInterval = NEVER) => ({ autoUpdateInterval, failureMode, ...body });
+  const keyMetrics = (metrics, failureMode) => card({ keyMetricCardConfig: { metricTabConfigs: metrics.map((metric) => ({ metric })) } }, failureMode);
+  const table = (dimension, metric, maxRowCount, extra) => card({
+    tableCardConfig: { dimension, metrics: [metric], order: 'ANALYTICS_TABLE_CARD_ORDER_TOP_METRIC', asPercentagesOfTotal: true, maxRowCount, ...extra },
+  });
+  // The traffic sources of one kind: search terms, suggested videos, outside sites, playlists.
+  const trafficDetail = (source) => table('TRAFFIC_SOURCE_DETAIL', 'EXTERNAL_VIEWS', 5, {
+    restrict: { inValues: [source], dimension: { type: 'TRAFFIC_SOURCE_TYPE' } },
+  });
+  const trafficTypes = () => table('TRAFFIC_SOURCE_TYPE', 'EXTERNAL_VIEWS', 50);
+  const retention = () => card({ audienceRetentionCardConfig: {} });
+  const retentionHighlights = () => card({ audienceRetentionHighlightsCardConfig: {} });
+  const shortsEngagement = () => card({ stackedBarCardConfig: { metric: 'SHORTS_FEED_IMPRESSIONS_VTR', isDetailScreen: false } });
+
+  const VIDEO = {
+    OVERVIEW: (isShort) => ({
+      top: [
+        ['header', card({ personalizedHeaderCardConfig: {} })],
+        ['km', keyMetrics(isShort
+          ? ['EXTERNAL_VIEWS', 'ENGAGED_VIEWS', 'EXTERNAL_WATCH_TIME', 'SUBSCRIBERS_NET_CHANGE', 'TOTAL_ESTIMATED_EARNINGS']
+          : ['EXTERNAL_VIEWS', 'EXTERNAL_WATCH_TIME', 'SUBSCRIBERS_NET_CHANGE', 'TOTAL_ESTIMATED_EARNINGS'], FAIL_PAGE)],
+      ],
+      left: [['ret', retention()], ['reth', retentionHighlights()], ['shortsEng', shortsEngagement()], ['traffic', trafficTypes()]],
+      right: [['rt', card({ latestActivityCardConfig: { tableLimit: 3, includeSubsData: false } }, HIDE, REALTIME)]],
+    }),
+    REACH: (isShort) => ({
+      top: [['km', keyMetrics(isShort
+        ? ['EXTERNAL_VIEWS', 'ENGAGED_VIEWS', 'SHORTS_FEED_IMPRESSIONS', 'ESTIMATED_UNIQUE_VIEWERS']
+        : ['VIDEO_THUMBNAIL_IMPRESSIONS', 'VIDEO_THUMBNAIL_IMPRESSIONS_VTR', 'EXTERNAL_VIEWS', 'ESTIMATED_UNIQUE_VIEWERS'], FAIL_PAGE)]],
+      left: [['traffic', trafficTypes()], ['ext', trafficDetail('EXT_URL')], ['playlists', trafficDetail('PLAYLIST')]],
+      right: [
+        isShort ? ['shortsEng', shortsEngagement()] : ['funnel', card({ funnelCardConfig: {} })],
+        ['suggested', trafficDetail('YT_RELATED')],
+        ['search', trafficDetail('YT_SEARCH')],
+      ],
+    }),
+    ENGAGEMENT: (isShort) => ({
+      top: [['km', keyMetrics(isShort
+        ? ['ENGAGED_VIEWS', 'EXTERNAL_WATCH_TIME', 'AVERAGE_WATCH_TIME', 'RATINGS_LIKES']
+        : ['EXTERNAL_WATCH_TIME', 'AVERAGE_WATCH_TIME'], FAIL_PAGE)]],
+      left: [['ret', retention()], ['reth', retentionHighlights()]],
+      right: [
+        ['shortsEng', shortsEngagement()],
+        ['likes', keyMetrics(['LIKES_PER_LIKES_PLUS_DISLIKES_PERCENT', 'RATINGS_LIKES', 'RATINGS_DISLIKES', 'SHARINGS'], HIDE)],
+      ],
+    }),
+    AUDIENCE: () => ({
+      top: [['km', keyMetrics(['ESTIMATED_UNIQUE_VIEWERS', 'SUBSCRIBERS_NET_CHANGE'], FAIL_PAGE)]],
+      left: [
+        ['loyalty', table('AUDIENCE_LOYALTY_SEGMENT', 'EXTERNAL_VIEWS', 5)],
+        ['subs', table('SUBSCRIBED_TO_UPLOADER_STATE', 'EXTERNAL_WATCH_TIME', 5)],
+        ['demo', card({ demographicsCardConfig: {} })],
+      ],
+      right: [
+        ['country', table('COUNTRY', 'EXTERNAL_VIEWS', 5)],
+        ['device', table('DEVICE_PLATFORM_TYPE', 'EXTERNAL_WATCH_TIME', 5)],
+        ['lang', table('CAPTION_LANGUAGE', 'EXTERNAL_VIEWS', 5)],
+        ['formats', card({ formatsAudienceWatchOnYtCardConfig: { includeTrendAnalysis: true, checkContentAudienceWatch: false } })],
+      ],
+    }),
+    REVENUE: () => ({
+      top: [['km', keyMetrics(['TOTAL_ESTIMATED_EARNINGS', 'EPM', 'CPM'], FAIL_PAGE)]],
+      left: [['sources', table('EARNINGS_SOURCE_ALL', 'TOTAL_ESTIMATED_EARNINGS', 5)], ['cpm', card({ cpmCardConfig: {} })]],
+      right: [
+        ['adtypes', table('ADTYPES', 'AD_GROSS_REVENUE', 5)],
+        ['perf', card({ revenuePerformanceByContentTypeCardConfig: {
+          tableCardConfig: { dimension: 'VIDEO', metrics: ['TOTAL_ESTIMATED_EARNINGS'], order: 'ANALYTICS_TABLE_CARD_ORDER_TOP_METRIC', maxRowCount: 5 },
+        } })],
+      ],
+    }),
+  };
+
+  // slots = { top, left, right }, each [{ id, idx }] where idx is the card's place in cardConfigs.
+  function forVideo(tabKey, opts = {}) {
+    if (!VIDEO_TABS.includes(tabKey)) throw new Error('unknown video tab ' + tabKey);
+    const layout = VIDEO[tabKey](opts.isShort === true);
+    const cardConfigs = [];
+    const take = (list) => list.map(([id, cfg]) => { const idx = cardConfigs.length; cardConfigs.push(cfg); return { id, idx }; });
+    const slots = { top: take(layout.top), left: take(layout.left), right: take(layout.right) };
+    return { cardConfigs, slots };
+  }
+
+  window.OGSpecs = { forTab, forVideo };
 })();

@@ -8,30 +8,69 @@
     'WebFEAllStudioByChannel__enable_content_hub_web_oac',
     'WebFEAllStudioByChannel__enable_content_hub_drafts_shelf',
   ];
-  // Any renamed variant of the content hub switch is caught too.
-  const FLAG_LIKE = /__enable_content_hub(_|$)/;
+  // Any renamed variant of the content hub switch is caught too ("web_content_hub" included).
+  // "analytics_hub" never matches: that one has to stay on.
+  const FLAG_LIKE = /__enable_(?:web_)?content_hub(_|$)/;
   const SKIP = 'og.rebuilt.until';
 
   let skip = false;
   try { skip = Number(sessionStorage.getItem(SKIP) || 0) > Date.now(); } catch { /* optional */ }
   if (skip) return;
 
+  // Runs inside Studio's own ytcfg.set, so nothing here may ever throw into it.
   function patch(cfg) {
-    const flags = cfg?.d?.()?.EXPERIMENT_FLAGS || cfg?.data_?.EXPERIMENT_FLAGS || cfg?.get?.('EXPERIMENT_FLAGS');
-    if (!flags) return;
-    const off = (k) => Object.defineProperty(flags, k, { configurable: true, enumerable: true, get: () => false, set: () => {} });
-    const like = Object.keys(flags).filter((k) => FLAG_LIKE.test(k) && flags[k] === true);
-    const content = [...new Set([...OTHERS, ...like])].filter((k) => flags[k] === true);
-    content.forEach(off);
-    if (content.length) document.documentElement.dataset.ogContent = '1';
+    try {
+      const flags = cfg?.d?.()?.EXPERIMENT_FLAGS || cfg?.data_?.EXPERIMENT_FLAGS || cfg?.get?.('EXPERIMENT_FLAGS');
+      if (!flags || typeof flags !== 'object') return;
+      const like = Object.keys(flags).filter((k) => FLAG_LIKE.test(k));
+      let done = 0;
+      for (const k of new Set([...OTHERS, ...like])) {
+        if (flags[k] !== true) continue;
+        try {
+          Object.defineProperty(flags, k, { configurable: true, enumerable: true, get: () => false, set: () => {} });
+          done++;
+        } catch { /* frozen flags: the feature fixes below still apply */ }
+      }
+      if (done) document.documentElement.dataset.ogContent = '1';
+    } catch { /* leave Studio's config as it is */ }
   }
 
+  // Configs whose `set` could not be replaced (frozen): tried once, not on every read.
+  const stuck = new WeakSet();
   function wrap(cfg) {
-    if (!cfg || typeof cfg.set !== 'function' || cfg.ogWrapped) return;
-    const set = cfg.set;
-    cfg.set = function (...a) { const r = set.apply(this, a); patch(cfg); return r; };
-    cfg.ogWrapped = true;
+    if (!cfg || (typeof cfg !== 'object' && typeof cfg !== 'function') || stuck.has(cfg)) return;
+    let set;
+    try { set = cfg.set; } catch { return; }
+    // No `set` yet: ytcfg was assigned empty and gets filled in later. The read hook below tries again.
+    if (typeof set !== 'function' || set.ogWrapper) return;
+    const wrapped = function (...a) { const r = set.apply(this, a); patch(cfg); return r; };
+    wrapped.ogWrapper = true;
+    try { cfg.set = wrapped; cfg.ogWrapped = true; } catch { /* frozen */ }
+    let took = false;
+    try { took = cfg.set === wrapped; } catch { /* treat as frozen */ }
+    if (!took) stuck.add(cfg);
     patch(cfg);
+  }
+
+  // Watch a window property without taking it from whoever defined it first (Studio, or another
+  // extension such as NexLev): their getter and setter keep running, ours only looks at the value.
+  // Returns false, and changes nothing, when the property is locked.
+  function hook(name, see) {
+    let d;
+    try { d = Object.getOwnPropertyDescriptor(window, name); } catch { return false; }
+    if (d && !d.configurable) return false;
+    const chained = Boolean(d && (d.get || d.set));
+    let value;
+    if (!chained) { try { value = d ? d.value : window[name]; } catch { /* starts empty */ } }
+    const look = (v) => { try { see(v); } catch { /* never break the page's own read or write */ } };
+    try {
+      Object.defineProperty(window, name, {
+        configurable: true, enumerable: d ? d.enumerable === true : false,
+        get() { const v = chained ? (d.get ? d.get.call(window) : undefined) : value; look(v); return v; },
+        set(v) { look(v); if (!chained) value = v; else if (d.set) d.set.call(window, v); },
+      });
+      return true;
+    } catch { return false; }
   }
 
   // Flip contentHub* channel features to DISABLED (inline prefetch, fetch, and XHR).
@@ -39,6 +78,8 @@
   const FEATURE = /^contentHub\w*$/;
   const ON = /("contentHub\w*"\s*:\s*\{[^{}]*"status"\s*:\s*")CREATOR_FEATURE_STATUS_ENABLED"/g;
   const HUB_ON = 'CREATOR_FEATURE_STATUS_ENABLED';
+  // A contentHub feature whose first inner thing is another object, e.g. {"meta":{...},"status":...}.
+  const NESTED = /"contentHub\w*"\s*:\s*\{[^{}]*\{/;
   function markContent() {
     document.documentElement.dataset.ogContent = '1';
   }
@@ -48,16 +89,33 @@
       o === window ||
       o instanceof ArrayBuffer ||
       (typeof Blob !== 'undefined' && o instanceof Blob) ||
-      ArrayBuffer.isView(o)) return;
+      ArrayBuffer.isView(o)) return false;
     seen.add(o);
+    let hit = false;
     const fs = o.features;
     if (fs && typeof fs === 'object') {
       for (const k of Object.keys(fs)) {
         const f = fs[k];
-        if (FEATURE.test(k) && f && f.status === HUB_ON) { f.status = 'CREATOR_FEATURE_STATUS_DISABLED'; markContent(); }
+        if (FEATURE.test(k) && f && f.status === HUB_ON) { f.status = 'CREATOR_FEATURE_STATUS_DISABLED'; markContent(); hit = true; }
       }
     }
-    for (const k in o) if (o[k] && typeof o[k] === 'object') strip(o[k], depth + 1, seen);
+    for (const k in o) if (o[k] && typeof o[k] === 'object' && strip(o[k], depth + 1, seen)) hit = true;
+    return hit; // true when something was switched off
+  }
+  // Text of a response: the same fix. Returns the text itself when nothing was on.
+  function fixText(text) {
+    if (!text.includes(HUB_ON)) return text;
+    ON.lastIndex = 0;
+    let out = text.replace(ON, '$1CREATOR_FEATURE_STATUS_DISABLED"');
+    // The pattern can't see a status that sits after a nested object. Read those as JSON instead.
+    if (out.includes(HUB_ON) && NESTED.test(out)) {
+      try {
+        const obj = JSON.parse(out);
+        if (strip(obj)) out = JSON.stringify(obj);
+      } catch { /* not JSON after all: keep what the pattern did */ }
+    }
+    if (out !== text) markContent();
+    return out;
   }
   const guard = (fn) => function (v, ...rest) { try { strip(v); } catch { /* leave data as is */ } return fn.call(this, v, ...rest); };
   function wrapEntry(e) {
@@ -77,14 +135,8 @@
     if (obj && typeof obj === 'object') for (const k of Object.keys(obj)) wrapEntry(obj[k]);
     return obj;
   }
-  let resolvers = window.chunkedPrefetchResolvers;
-  try {
-    Object.defineProperty(window, 'chunkedPrefetchResolvers', {
-      configurable: true,
-      get: () => wrapAll(resolvers),
-      set: (v) => { resolvers = wrapAll(v); },
-    });
-  } catch { /* optional */ }
+  // Locked by someone else: wrap what is there now and leave the property alone.
+  if (!hook('chunkedPrefetchResolvers', wrapAll)) { try { wrapAll(window.chunkedPrefetchResolvers); } catch { /* optional */ } }
 
   const realFetch = window.fetch;
   window.fetch = async function (input, init) {
@@ -92,19 +144,18 @@
     try {
       const url = typeof input === 'string' ? input : input?.url || String(input);
       if (!url.includes('/youtubei/v1/creator/') || !res.ok) return res;
+      // JSON only. Reading a stream (text/event-stream) would hold the page's response until it ends.
       const ct = res.headers?.get?.('content-type') || '';
-      if (ct && !/json|text/i.test(ct)) return res;
+      if (!/json/i.test(ct)) return res;
       const text = await res.clone().text();
-      if (!text.includes(HUB_ON)) return res;
-      ON.lastIndex = 0;
-      if (!ON.test(text)) return res;
-      markContent();
+      const fixed = fixText(text);
+      if (fixed === text) return res;
       const headers = typeof Headers !== 'undefined' && res.headers ? new Headers(res.headers) : res.headers;
       if (headers && typeof headers.delete === 'function') {
         headers.delete('content-encoding');
         headers.delete('content-length');
       }
-      const out = new Response(text.replace(ON, '$1CREATOR_FEATURE_STATUS_DISABLED"'), { status: res.status, statusText: res.statusText, headers });
+      const out = new Response(fixed, { status: res.status, statusText: res.statusText, headers });
       Object.defineProperty(out, 'url', { value: res.url });
       return out;
     } catch { return res; }
@@ -122,9 +173,7 @@
       if (typeof v === 'string') {
         if (!v.includes(HUB_ON)) return v;
         if (x.ogSrc === v) return x.ogOut;
-        ON.lastIndex = 0;
-        const out = v.replace(ON, '$1CREATOR_FEATURE_STATUS_DISABLED"');
-        if (out !== v) markContent();
+        const out = fixText(v);
         x.ogSrc = v; x.ogOut = out;
         return out;
       }
@@ -143,11 +192,7 @@
     }
   } catch { /* optional */ }
 
-  let current = window.ytcfg;
-  wrap(current);
-  Object.defineProperty(window, 'ytcfg', {
-    configurable: true,
-    get: () => current,
-    set: (v) => { current = v; wrap(v); },
-  });
+  // Looked at on every write and every read: Studio can assign an empty ytcfg and add `set` afterwards.
+  try { wrap(window.ytcfg); } catch { /* optional */ }
+  hook('ytcfg', wrap);
 })();

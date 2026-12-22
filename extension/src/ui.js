@@ -84,7 +84,9 @@
   // 7 date labels with the outer two cut to fit, upload markers in a 30px band under the plot.
   function chart(host, m, opts = {}) {
     host.replaceChildren();
-    const pts = opts.monthly ? m?.monthly : m?.series;
+    // Monthly only when the metric really has monthly points; otherwise fall back to the daily series.
+    const monthly = !!(opts.monthly && m?.monthly);
+    const pts = (opts.monthly && m?.monthly) || m?.series;
     if (!m || !pts || !pts.length) return;
     const W = host.clientWidth;
     if (W < 60) return;
@@ -142,9 +144,9 @@
     const ticks = Math.min(7, clean.length);
     const idx = ticks === 1 ? [0] : Array.from({ length: ticks }, (_, i) => Math.floor((i * n) / (ticks - 1) + 0.5));
     idx.forEach((k, i) => {
-      const edge = opts.monthly || ticks === 1 ? false : i === 0 || i === ticks - 1;
+      const edge = monthly || ticks === 1 ? false : i === 0 || i === ticks - 1;
       const gap = ticks === 1 ? PW : i === 0 ? X(idx[1]) - X(k) : i === ticks - 1 ? X(k) - X(idx[ticks - 2]) : 0;
-      const full = opts.monthly ? monthName(clean[k].x, i === 0) : day(clean[k].x);
+      const full = monthly ? monthName(clean[k].x, i === 0) : day(clean[k].x);
       const t = svg('text', { x: X(k), y: T + PH + band + 21, class: 'og-axis', 'text-anchor': edge ? (i === 0 ? 'start' : 'end') : 'middle' });
       t.textContent = edge ? fitEnd(full, Math.max(0, gap / 2 - 3)) : full;
       s.append(t, svg('line', { x1: X(k), x2: X(k), y1: axisY, y2: axisY + 6, class: 'og-base' }));
@@ -176,7 +178,7 @@
       const i = n === 0 ? 0 : Math.max(0, Math.min(last, Math.round(((e.clientX - b.left - L) / PW) * n)));
       dot.setAttribute('cx', X(i)); dot.setAttribute('cy', Y(clean[i].y)); dot.setAttribute('visibility', 'visible');
       guide.setAttribute('x1', X(i)); guide.setAttribute('x2', X(i)); guide.setAttribute('visibility', 'visible');
-      tip.replaceChildren(el('div', 'og-tip-date', opts.monthly ? monthName(clean[i].x, true) : longDay(clean[i].x)), el('div', 'og-tip-val', showFull[m.key](clean[i].y)));
+      tip.replaceChildren(el('div', 'og-tip-date', monthly ? monthName(clean[i].x, true) : longDay(clean[i].x)), el('div', 'og-tip-val', showFull[m.key](clean[i].y)));
       tip.hidden = false;
       tip.style.left = Math.max(0, Math.min(X(i) - tip.offsetWidth / 2, W - tip.offsetWidth)) + 'px';
       tip.style.top = Math.max(-68, Y(clean[i].y) - tip.offsetHeight - 16) + 'px';
@@ -228,7 +230,8 @@
   function driverCard(d) {
     if (!d) return null;
     let bar = null;
-    if (d.metric) {
+    // No bar when a bound is missing or not a number, so it never prints NaN.
+    if (d.metric && [d.metric.value, d.metric.low, d.metric.high].every((v) => Number.isFinite(v))) {
       const { value, low, high, typical } = d.metric;
       // Bar geometry from the old page: 197px below usual, 262px usual, 197px above; bounds at 202 and 464.
       const denom = typical || high || 1;
@@ -271,43 +274,84 @@
       el('div', 'og-top-table', head, ...body), el('div', 'og-top-foot', button('See more', () => ctx.explore('top'))));
   }
 
-  function realtimeCard(rt, ctx) {
+  // Any card renderer that throws becomes a small "couldn't load" card (or nothing), never a blank page.
+  function safeCard(fn, title) {
+    try { return fn(); } catch (e) {
+      console.warn('[OG Studio]', e);
+      return title ? el('div', 'og-card og-vfail', el('h2', 'og-h18', title), el('div', 'og-vfail-msg', "Couldn't load this report.")) : null;
+    }
+  }
+
+  // The 48 hours / 60 minutes choice survives the card being rebuilt every minute.
+  let rtMode = '48';
+  function realtimeCard(rt, ctx, opts = {}) {
     if (!rt) return null;
-    const max = Math.max(...rt.hours, 1);
-    const bars = el('div', 'og-bars', ...rt.hours.map((v) => { const b = el('i'); b.style.height = (v / max) * 100 + '%'; return b; }));
-    // Hover a bar: that hour's views, like the old card. Last bar = the current hour.
-    const tip = el('div', 'og-tip og-rt-tip');
-    tip.hidden = true;
-    const hourText = (i) => {
-      const d = new Date(); d.setMinutes(0, 0, 0); d.setHours(d.getHours() - (rt.hours.length - 1 - i));
-      const e = new Date(d.getTime() + 3600000);
+    const has60 = !!rt.hours60?.length;
+    const traffic = rt.topKind === 'TRAFFIC_SOURCE_TYPE';
+    const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+    const sec = el('div', 'og-sec'), chartBox = el('div', 'og-rt-chart'), topBox = el('div', 'og-rt-top');
+    const paint = () => {
+      const m60 = has60 && rtMode === '60';
+      const vals = ((m60 ? rt.hours60 : rt.hours) || []).map(num);
+      const total = m60 ? (rt.views60 ?? vals.reduce((a, b) => a + b, 0)) : rt.views48;
+      const top = (m60 ? rt.top60 : rt.top) || [];
+      const max = Math.max(...vals, 1);
+      const bars = el('div', 'og-bars', ...vals.map((v) => { const b = el('i'); b.style.height = (v / max) * 100 + '%'; return b; }));
+      // Hover a bar: that hour's (or minute's) views, like the old card. Last bar = now.
+      const tip = el('div', 'og-tip og-rt-tip');
+      tip.hidden = true;
       const t = (x) => x.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-      return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${t(d)} – ${t(e)}`;
+      const date = (x) => x.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      const slotText = (i) => {
+        const d = new Date();
+        if (m60) { d.setSeconds(0, 0); d.setMinutes(d.getMinutes() - (vals.length - 1 - i)); return `${date(d)}, ${t(d)}`; }
+        d.setMinutes(0, 0, 0); d.setHours(d.getHours() - (vals.length - 1 - i));
+        return `${date(d)}, ${t(d)} – ${t(new Date(d.getTime() + 3600000))}`;
+      };
+      bars.addEventListener('mousemove', (ev) => {
+        const r = bars.getBoundingClientRect();
+        if (!vals.length || !r.width) return;
+        const i = Math.min(vals.length - 1, Math.max(0, Math.floor(((ev.clientX - r.left) / r.width) * vals.length)));
+        [...bars.children].forEach((b, j) => b.classList.toggle('og-on', j === i));
+        tip.replaceChildren(el('div', 'og-tip-date', slotText(i)), el('div', 'og-tip-val', `${int(vals[i])} views`));
+        tip.hidden = false;
+        const w = tip.offsetWidth;
+        tip.style.left = Math.min(Math.max(0, ev.clientX - r.left - w / 2), r.width - w) + 'px';
+      });
+      bars.addEventListener('mouseleave', () => { tip.hidden = true; [...bars.children].forEach((b) => b.classList.remove('og-on')); });
+      sec.replaceChildren(el('div', 'og-big', total == null ? '—' : int(num(total))), el('div', 'og-sub', m60 ? 'Views · Last 60 minutes' : 'Views · Last 48 hours'));
+      chartBox.replaceChildren(tip, bars, el('div', 'og-barlabels', el('span', null, m60 ? '-60m' : '-48h'), el('span', null, 'Now')));
+      topBox.hidden = !top.length;
+      topBox.replaceChildren(el('div', 'og-rt-head', el('span', null, traffic ? 'Top traffic sources' : 'Top content'), el('span', null, 'Views')),
+        ...top.map((v) => {
+          const val = el('span', 'og-rt-val', v.views == null ? '' : int(v.views));
+          // Traffic sources: a plain name, no thumbnail, nothing to open.
+          if (traffic) return el('div', 'og-rt-row og-rt-src', el('span', 'og-rt-name', window.OGTabs?.kit?.label?.('TRAFFIC_SOURCE_TYPE', v.id) || v.title || v.id || ''), val);
+          const row = el('div', 'og-rt-row' + (v.id && ctx.video ? ' og-clickable' : ''), thumb(v, 'og-rt-thumb'), el('span', 'og-rt-name', v.title), val);
+          if (v.id && ctx.video) row.onclick = () => ctx.video(v.id);
+          return row;
+        }));
     };
-    bars.addEventListener('mousemove', (ev) => {
-      const r = bars.getBoundingClientRect();
-      if (!rt.hours.length || !r.width) return;
-      const i = Math.min(rt.hours.length - 1, Math.max(0, Math.floor(((ev.clientX - r.left) / r.width) * rt.hours.length)));
-      [...bars.children].forEach((b, j) => b.classList.toggle('og-on', j === i));
-      tip.replaceChildren(el('div', 'og-tip-date', hourText(i)), el('div', 'og-tip-val', `${int(rt.hours[i])} views`));
-      tip.hidden = false;
-      const w = tip.offsetWidth;
-      tip.style.left = Math.min(Math.max(0, ev.clientX - r.left - w / 2), r.width - w) + 'px';
-    });
-    bars.addEventListener('mouseleave', () => { tip.hidden = true; [...bars.children].forEach((b) => b.classList.remove('og-on')); });
+    let tog = null;
+    if (has60) {
+      const mk = (name, mode) => {
+        const b = el('button', null, name);
+        b.type = 'button';
+        b.onclick = () => { rtMode = mode; sync(); paint(); };
+        return b;
+      };
+      const b48 = mk('48 hours', '48'), b60 = mk('60 minutes', '60');
+      const sync = () => { b48.classList.toggle('og-on', rtMode !== '60'); b60.classList.toggle('og-on', rtMode === '60'); };
+      tog = el('div', 'og-rt-tog', b48, b60);
+      sync();
+    }
+    paint();
     return el('div', 'og-card og-rt',
       el('h2', 'og-h18', 'Realtime'),
       el('div', 'og-live', el('span', 'og-pulse'), el('span', 'og-sub', 'Updating live')),
-      rt.subs == null ? null : el('div', 'og-sec',
+      opts.hideSubs || traffic || rt.subs == null ? null : el('div', 'og-sec',
         el('div', 'og-big', int(rt.subs)), el('div', 'og-sub', 'Subscribers'), button('See live count', () => ctx.explore('live'), 'og-rt-btn')),
-      el('div', 'og-sec', el('div', 'og-big', int(rt.views48)), el('div', 'og-sub', 'Views · Last 48 hours')),
-      el('div', 'og-rt-chart', tip, bars, el('div', 'og-barlabels', el('span', null, '-48h'), el('span', null, 'Now'))),
-      rt.top.length ? el('div', 'og-rt-top', el('div', 'og-rt-head', el('span', null, 'Top content'), el('span', null, 'Views')),
-        ...rt.top.map((v) => {
-          const row = el('div', 'og-rt-row' + (v.id && ctx.video ? ' og-clickable' : ''), thumb(v, 'og-rt-thumb'), el('span', 'og-rt-name', v.title), el('span', 'og-rt-val', v.views == null ? '' : int(v.views)));
-          if (v.id && ctx.video) row.onclick = () => ctx.video(v.id);
-          return row;
-        })) : null,
+      tog, sec, chartBox, rt.top?.length || (has60 && rt.top60?.length) ? topBox : null,
       el('div', 'og-rt-foot', button('See more', () => ctx.explore('latest'))));
   }
 
@@ -415,7 +459,7 @@
       d.show();
     };
     list.append(custom);
-    const name = String(cur).startsWith('custom:') ? 'Custom' : (PERIODS[cur]?.label || PERIODS.month.label);
+    const name = String(cur).startsWith('custom:') ? 'Custom' : ((PERIODS[cur] || PERIODS.month || Object.values(PERIODS)[0])?.label || '');
     const btn = el('button', 'og-period', el('span', 'og-period-range', range), el('span', 'og-period-now', name), icon('caret', 24, 'og-caret'));
     btn.type = 'button';
     btn.onclick = (e) => {
@@ -460,18 +504,19 @@
 
   function shell(root, s, body) {
     const { periodKey, PERIODS, onPeriod, onTab, range, active, monetized, onAsk, advanced, ends } = s;
-    const names = ['Overview', 'Content', 'Audience', ...(monetized ? ['Revenue'] : []), 'Trends'];
+    const names = s.tabs || ['Overview', 'Content', 'Audience', ...(monetized ? ['Revenue'] : []), 'Trends'];
+    const chips = s.chips || CHIPS;
     const tabs = names.map((t) => {
       const b = el('button', t === active ? 'og-tab og-on' : 'og-tab', t);
       b.type = 'button';
       if (t !== active) b.onclick = () => onTab(t);
       return b;
     });
-    root.replaceChildren(
-      el('div', 'og-head', el('h1', 'og-h1', 'Channel analytics'), active === 'Trends' ? null : button('Advanced mode', advanced, 'og-adv')),
-      el('div', 'og-chips', ...CHIPS.map((c) => { const b = button(c, onAsk); b.prepend(icon('spark', 24)); return b; }), (() => { const m = el('button', 'og-more', icon('more', 24)); m.type = 'button'; m.onclick = onAsk; return m; })()),
+    root.replaceChildren(...[
+      el('div', 'og-head', el('h1', 'og-h1', s.title || 'Channel analytics'), active === 'Trends' ? null : button('Advanced mode', advanced, 'og-adv')),
+      !chips.length ? null : el('div', 'og-chips', ...chips.map((c) => { const b = button(c, onAsk); b.prepend(icon('spark', 24)); return b; }), (() => { const m = el('button', 'og-more', icon('more', 24)); m.type = 'button'; m.onclick = onAsk; return m; })()),
       el('div', 'og-sticky', el('div', 'og-tabs', ...tabs), active === 'Trends' ? null : periodPicker(PERIODS, periodKey, range, onPeriod, ends)),
-      body);
+      body].filter(Boolean));
   }
 
   function renderOverview(root, s) {
@@ -499,5 +544,5 @@
     key.start();
   }
 
-  window.OGUI = { render: renderOverview, realtimeCard, rangeText, el, svg, icon, button, thumb, keyCard, shell, compact, int, money, clock, day, hours };
+  window.OGUI = { render: renderOverview, realtimeCard, rangeText, el, svg, icon, button, thumb, keyCard, shell, compact, int, money, clock, day, hours, chart, periodPicker, delta, safeCard, show, showFull };
 })();
