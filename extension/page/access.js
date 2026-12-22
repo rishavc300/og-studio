@@ -4,13 +4,40 @@ const $ = (id) => document.getElementById(id);
 const isTab = new URLSearchParams(location.search).has('welcome');
 if (isTab) document.body.classList.add('tab');
 
+function paintToggle(enabled) {
+  $('toggle').checked = enabled;
+  $('state-title').textContent = enabled ? 'OG Studio is on' : 'OG Studio is paused';
+  $('state-sub').textContent = enabled
+    ? 'Classic Analytics & Content active on Studio.'
+    : 'Showing normal YouTube Studio. Toggle back on anytime.';
+}
+
 async function show() {
   let ok = false;
   try { ok = await chrome.permissions.contains(STUDIO); } catch { /* missing */ }
+  let enabled = true;
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'og-get' });
+    enabled = res?.enabled !== false;
+  } catch { enabled = true; }
   $('off').hidden = ok;
   $('on').hidden = !ok;
+  paintToggle(enabled);
   return ok;
 }
+
+$('toggle').addEventListener('change', async () => {
+  const want = $('toggle').checked;
+  $('err').hidden = true;
+  paintToggle(want);
+  try {
+    await chrome.runtime.sendMessage({ type: 'og-set', enabled: want });
+  } catch (e) {
+    paintToggle(!want);
+    $('err').textContent = String(e?.message || e);
+    $('err').hidden = false;
+  }
+});
 
 $('allow').addEventListener('click', async () => {
   const btn = $('allow');
@@ -51,4 +78,7 @@ $('open').addEventListener('click', async () => {
 
 chrome.permissions?.onAdded?.addListener(() => show());
 chrome.permissions?.onRemoved?.addListener(() => show());
+chrome.runtime?.onMessage?.addListener((msg) => {
+  if (msg?.type === 'og-state') paintToggle(msg.enabled !== false);
+});
 show();

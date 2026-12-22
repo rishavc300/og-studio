@@ -116,10 +116,13 @@
       step = secStep * 1000;
     } else {
       const rawWant = scale((hi - lo) / 3);
+      const intMetric = m.key === 'views' || m.key === 'subs' || m.key === 'count';
       const want = rawWant > 0 && Number.isFinite(rawWant) ? rawWant : 1;
       const pow = 10 ** Math.floor(Math.log10(want));
-      const mult = [1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10].find((k) => k * pow >= want) || 10;
-      step = (mult * pow) / unitScale;
+      const mults = intMetric && pow < 10 ? [1, 2, 3, 4, 5, 10] : [1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10];
+      const mult = mults.find((k) => k * pow >= want) || 10;
+      const rawStep = (mult * pow) / unitScale;
+      step = intMetric ? Math.max(1, rawStep) : rawStep;
     }
     const min = Math.floor(lo / step) * step;
     const maxRaw = min + step * 3 >= hi ? min + step * 3 : Math.ceil(hi / step) * step;

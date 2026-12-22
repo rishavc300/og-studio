@@ -373,16 +373,78 @@ async function renamed() {
       { id: 7, url: 'https://studio.youtube.com/channel/UC1/videos?d=ud' },
       { id: 8, url: 'https://studio.youtube.com/' },
     ];
-    let onInstalledCb = null;
+    let onInstalledCb = null, onMessageCb = null, badgeText = '', badgeColor = '';
+    const cacheMap = new Map();
+    const sent = [];
+    const cachesMock = {
+      open: async () => ({
+        match: async (u) => (cacheMap.has(u) ? { text: async () => cacheMap.get(u) } : undefined),
+        put: async (u, r) => { cacheMap.set(u, await r.text()); },
+      }),
+    };
     const chrome = {
       permissions: { contains: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
-      action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}, setTitle: async () => {} },
-      runtime: { onInstalled: { addListener: (fn) => { onInstalledCb = fn; } }, onStartup: { addListener() {} }, getURL: (p) => p },
-      tabs: { query: async () => tabsList, reload: async (id) => { reloaded.push(id); }, create: async () => {} },
+      action: {
+        setBadgeText: async ({ text }) => { badgeText = text; },
+        setBadgeBackgroundColor: async ({ color }) => { badgeColor = color; },
+        setTitle: async () => {},
+      },
+      runtime: {
+        onInstalled: { addListener: (fn) => { onInstalledCb = fn; } },
+        onStartup: { addListener() {} },
+        onMessage: { addListener: (fn) => { onMessageCb = fn; } },
+        sendMessage: async () => {},
+        getURL: (p) => p,
+      },
+      tabs: {
+        query: async () => tabsList,
+        reload: async (id) => { reloaded.push(id); },
+        sendMessage: async (id, msg) => { sent.push({ id, msg }); },
+        create: async () => {},
+      },
     };
-    vm.runInNewContext(bgSrc, { chrome, Promise });
+    const sendMsg = (msg) => new Promise((resolve) => onMessageCb(msg, {}, resolve));
+    vm.runInNewContext(bgSrc, { chrome, Promise, caches: cachesMock, Response });
     await onInstalledCb({ reason: 'install' });
     t('bg.js: install reloads only safe Studio tabs, never uploads/edits/explore', reloaded.sort(), (r) => JSON.stringify(r) === JSON.stringify([4, 5, 6, 8]));
+    reloaded.length = 0;
+    sent.length = 0;
+    await sendMsg({ type: 'og-set', enabled: false });
+    const gotOff = await sendMsg({ type: 'og-get' });
+    t('bg.js: toggle OFF persists, sets OFF badge, broadcasts, reloads Content only', { reloaded: reloaded.sort(), badgeText, badgeColor, gotOff, sentCount: sent.length, allOff: sent.every((x) => x.msg?.type === 'og-state' && x.msg.enabled === false) }, (r) => JSON.stringify(r.reloaded) === JSON.stringify([5]) && r.badgeText === 'OFF' && r.badgeColor === '#606060' && r.gotOff.enabled === false && r.sentCount === tabsList.length && r.allOff);
+    reloaded.length = 0;
+    sent.length = 0;
+    await sendMsg({ type: 'og-set', enabled: true });
+    const gotOn = await sendMsg({ type: 'og-get' });
+    t('bg.js: toggle ON persists, clears badge, broadcasts, reloads Content only', { reloaded: reloaded.sort(), badgeText, gotOn, sentCount: sent.length, allOn: sent.every((x) => x.msg?.type === 'og-state' && x.msg.enabled === true) }, (r) => JSON.stringify(r.reloaded) === JSON.stringify([5]) && r.badgeText === '' && r.gotOn.enabled === true && r.sentCount === tabsList.length && r.allOn);
+  }
+  {
+    // early.js must skip patching when og.off is set via localStorage or dataset.ogOff.
+    for (const [label, opts] of [
+      ['localStorage og.off=1', { ls: '1', dsOff: undefined }],
+      ['dataset.ogOff=1', { ls: null, dsOff: '1' }],
+    ]) {
+      const ds = opts.dsOff ? { ogOff: opts.dsOff } : {};
+      const flags = { WebFEAllStudioByChannel__enable_content_hub_web: true };
+      const resolvers = {};
+      const origFetch = async () => new Response(ON_BODY, { status: 200, headers: { 'content-type': 'application/json' } });
+      function X() {}
+      X.prototype.open = function () {};
+      const origOpen = X.prototype.open;
+      const sandbox = {
+        window: {}, document: { documentElement: { dataset: ds } },
+        sessionStorage: { getItem: () => null },
+        localStorage: { getItem: (k) => (k === 'og.off' ? opts.ls : null) },
+        ytcfg: { data_: { EXPERIMENT_FLAGS: flags }, d() { return this.data_; }, get(k) { return this.data_[k]; }, set() {} },
+        chunkedPrefetchResolvers: resolvers,
+        WeakMap, WeakSet, Object, JSON, RegExp, String, Error, Headers, Response,
+        fetch: origFetch, XMLHttpRequest: X,
+      };
+      sandbox.window = sandbox;
+      vm.runInNewContext(code, sandbox);
+      const patched = sandbox.fetch !== origFetch || X.prototype.open !== origOpen || flags.WebFEAllStudioByChannel__enable_content_hub_web !== true;
+      t(`early.js: skipped when ${label}`, { patched, ds }, (r) => !r.patched && !r.ds.ogContent);
+    }
   }
 
   console.log(failed ? `${failed} of ${total} FAILED` : `all ${total} passed`);

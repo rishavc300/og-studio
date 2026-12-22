@@ -234,6 +234,7 @@ html[dark]:not([dark="false"]) #og-root, #og-root.og-dark { --t1: #fff; --t2: #a
 .og-round { border-radius: 50% !important; width: 32px; }
 .og-bell { display: flex; justify-content: space-between; gap: 16px; height: 80px; padding: 14px 0 0 64px; }
 .og-bell > div:first-child { max-width: 375px; }
+.og-bell-v { text-align: right; flex-shrink: 0; }
 .og-bell-v small { font-size: 14px; color: var(--t2); margin-left: 4px; }
 .og-fmt { height: 110px; }
 .og-c-s + .og-fmt { margin-top: 8px; }

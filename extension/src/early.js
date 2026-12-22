@@ -15,6 +15,8 @@
 
   let skip = false;
   try { skip = Number(sessionStorage.getItem(SKIP) || 0) > Date.now(); } catch { /* optional */ }
+  try { if (localStorage.getItem('og.off') === '1') skip = true; } catch { /* optional */ }
+  if (document.documentElement?.dataset?.ogOff === '1') skip = true;
   if (skip) return;
 
   // Runs inside Studio's own ytcfg.set, so nothing here may ever throw into it.

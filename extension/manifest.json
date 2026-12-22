@@ -28,6 +28,16 @@
         "https://studio.youtube.com/*"
       ],
       "js": [
+        "src/bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://studio.youtube.com/*"
+      ],
+      "js": [
         "src/early.js"
       ],
       "run_at": "document_start",

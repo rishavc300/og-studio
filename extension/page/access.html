@@ -15,8 +15,16 @@
     <p class="small">Chrome will ask you to allow studio.youtube.com. OG Studio only runs there, and no data leaves your browser.</p>
   </section>
   <section id="on" hidden>
-    <p><b>OG Studio is on for YouTube Studio.</b></p>
-    <p>Open or reload YouTube Studio to see the classic Channel analytics page.</p>
+    <div class="row">
+      <div class="row-text">
+        <b id="state-title">OG Studio is on</b>
+        <div id="state-sub" class="small">Classic Analytics &amp; Content active on Studio.</div>
+      </div>
+      <label class="switch" aria-label="Toggle OG Studio">
+        <input id="toggle" type="checkbox" role="switch" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
     <button id="open" type="button">Open YouTube Studio</button>
   </section>
   <p id="err" class="small err" hidden></p>

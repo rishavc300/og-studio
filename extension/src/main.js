@@ -384,7 +384,20 @@
     location.replace(location.href);
   }
 
+  function isDisabled() {
+    const flag = document.documentElement?.dataset?.ogOff;
+    if (flag === '1') return true;
+    if (flag === '0') return false;
+    try { return localStorage.getItem('og.off') === '1'; } catch { return false; }
+  }
+
   function tick() {
+    if (isDisabled()) {
+      failedKey = null;
+      activeHref = location.href;
+      if (root) stop();
+      return;
+    }
     try { ensureThemeObs(); } catch { /* ignore */ }
     try { renameNav(); } catch { /* ignore */ }
     try { watchNative(); } catch { /* ignore */ }
@@ -405,6 +418,17 @@
     if (!root && start(r)) activeHref = location.href;
   }
 
+  addEventListener('og-toggle', () => {
+    if (isDisabled()) {
+      failedKey = null;
+      activeHref = location.href;
+      if (root) stop();
+    } else {
+      failedKey = null;
+      activeHref = '';
+      tick();
+    }
+  });
   setInterval(tick, 400);
   addEventListener('popstate', () => setTimeout(tick, 0));
   let t;
