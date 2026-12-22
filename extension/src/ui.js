@@ -82,6 +82,54 @@
   const monthName = (ms, y) => new Date(ms).toLocaleDateString('en-US', { month: 'short', ...(y ? { year: 'numeric' } : {}) });
   const fitEnd = (t, w) => { if (w <= 0) return ''; if (measure(t) <= w) return t; let s = t; while (s.length > 1 && measure(s + '...') > w) s = s.slice(0, -1); return s + '...'; };
 
+  // Fritsch-Carlson monotone cubic Hermite spline: smooth curves with zero overshoot.
+  function smoothPath(pts, cmd = 'M') {
+    const n = pts.length;
+    if (!n) return '';
+    if (n === 1) return `${cmd}${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+    if (n === 2) return `${cmd}${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}L${pts[1].x.toFixed(1)},${pts[1].y.toFixed(1)}`;
+    const dx = new Array(n - 1), d = new Array(n - 1), m = new Array(n);
+    for (let i = 0; i < n - 1; i++) {
+      const h = pts[i + 1].x - pts[i].x;
+      dx[i] = h;
+      d[i] = Math.abs(h) < 1e-6 ? 0 : (pts[i + 1].y - pts[i].y) / h;
+    }
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for (let i = 1; i < n - 1; i++) {
+      if (d[i - 1] === 0 || d[i] === 0 || (d[i - 1] > 0) !== (d[i] > 0)) {
+        m[i] = 0;
+      } else {
+        const w1 = 2 * Math.abs(dx[i]) + Math.abs(dx[i - 1]);
+        const w2 = Math.abs(dx[i]) + 2 * Math.abs(dx[i - 1]);
+        m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+      }
+    }
+    for (let i = 0; i < n - 1; i++) {
+      if (d[i] === 0) { m[i] = 0; m[i + 1] = 0; continue; }
+      const a = m[i] / d[i], b = m[i + 1] / d[i], s = a * a + b * b;
+      if (s > 9) {
+        const t = 3 / Math.sqrt(s);
+        m[i] = t * a * d[i];
+        m[i + 1] = t * b * d[i];
+      }
+    }
+    let out = `${cmd}${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+    for (let i = 0; i < n - 1; i++) {
+      const p0 = pts[i], p1 = pts[i + 1], h = dx[i];
+      if (Math.abs(h) < 1e-6) {
+        out += `L${p1.x.toFixed(1)},${p1.y.toFixed(1)}`;
+        continue;
+      }
+      const cx1 = p0.x + h / 3, cy1 = p0.y + (m[i] * h) / 3;
+      const cx2 = p1.x - h / 3, cy2 = p1.y - (m[i + 1] * h) / 3;
+      out += `C${cx1.toFixed(1)},${cy1.toFixed(1)} ${cx2.toFixed(1)},${cy2.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`;
+    }
+    return out;
+  }
+
+  const compact2 = (n) => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(n);
+
   // Measured from the old chart: 16px above the plot, 4 grid rows, y labels 20px past the plot,
   // up to 7 date labels with the outer two cut to fit, upload markers in a 30px band under the plot.
   function chart(host, m, opts = {}) {
@@ -90,7 +138,16 @@
     if (!m || !pts || !pts.length) { host.replaceChildren(); return; }
     const W = host.clientWidth;
     if (W < 60) return; // keep existing chart when hidden/collapsed
-    const clean = pts.map((p) => ({ x: Number(p.x), y: Number.isFinite(p.y) ? p.y : 0 }));
+    const clean = pts
+      .filter((p) => p && Number.isFinite(Number(p.x)))
+      .map((p) => ({ x: Number(p.x), y: Number.isFinite(Number(p.y)) ? Number(p.y) : 0 }))
+      .sort((a, b) => a.x - b.x);
+    if (!clean.length) { host.replaceChildren(); return; }
+    const typ = !monthly && Array.isArray(m.typicalSeries) && m.typicalSeries.length >= 2
+      ? m.typicalSeries.filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.lo) && Number.isFinite(p.hi)).sort((a, b) => a.x - b.x)
+      : null;
+    const hasTyp = Boolean(typ && typ.length >= 2 && typ.some((p) => p.hi > 0 || p.lo > 0));
+    const typData = hasTyp ? typ : null;
     let last = clean.length - 1;
     const missAt = m.missingFrom != null && Number.isFinite(Number(m.missingFrom)) ? Number(m.missingFrom) : null;
     if (missAt != null) { const k = clean.findIndex((p) => p.x >= missAt); if (k >= 0) last = k - 1; }
@@ -101,12 +158,13 @@
     const uploads = (opts.uploads || []).filter((t) => t >= clean[0].x && t < endBound);
     const band = uploads.length ? 30 : 0;
     const L = 20, T = 16, PH = band ? 108 : 114, H = T + PH + band + 24;
-    const visPts = last >= 0 ? clean.slice(0, last + 1) : clean;
-    const ys = visPts.map((p) => p.y);
+    const visPts = last >= 0 ? clean.slice(0, last + 1) : [];
+    const ys = visPts.length ? visPts.map((p) => p.y) : [0];
     const scale = m.key === 'watch' ? hours : m.key === 'revenue' ? (v) => v / 1000 : m.key === 'time' ? (v) => v / 1000 : (v) => v;
     const unitScale = scale(1) || 1;
     const unit = 1 / unitScale;
-    const lo = Math.min(...ys, 0), hi = Math.max(...ys, 0);
+    const lo = Math.min(...ys, ...(typData ? typData.map((p) => p.lo) : []), 0);
+    const hi = Math.max(...ys, ...(typData ? typData.map((p) => p.hi) : []), 0);
     let step;
     if (hi <= lo) {
       step = m.key === 'time' ? 1000 : m.key === 'revenue' ? 1000 : unit;
@@ -128,16 +186,22 @@
     const maxRaw = min + step * 3 >= hi ? min + step * 3 : Math.ceil(hi / step) * step;
     const max = maxRaw > min ? maxRaw : min + step;
     const cleanZero = (v) => (Math.abs(v) < step * 1e-6 ? 0 : v);
-    const axis = (v) => { const c = cleanZero(v); return m.key === 'revenue' ? money(scale(c)) : m.key === 'pct' ? scale(c).toFixed(0) + '%' : m.key === 'time' ? clock(c) : compact(scale(c)); };
+    const fineWatch = m.key === 'watch' && scale(step) < 0.1;
+    const axis = (v) => { const c = cleanZero(v); return m.key === 'revenue' ? money(scale(c)) : m.key === 'pct' ? scale(c).toFixed(0) + '%' : m.key === 'time' ? clock(c) : fineWatch ? compact2(scale(c)) : compact(scale(c)); };
     const rowCount = Math.max(1, Math.round((max - min) / step));
     const labels = Array.from({ length: rowCount + 1 }, (_, k) => cleanZero(min + k * step));
     const lw = Math.max(...labels.map((v) => measure(axis(v))), 0);
-    const PW = W - 21 - lw - 20 - L;
+    const PW = W - (typData ? 26 : 21) - lw - 20 - L;
     if (PW <= 10) return;
     host.replaceChildren();
     const n = clean.length - 1;
-    const X = (i) => (n === 0 ? L + PW / 2 : L + (i / n) * PW), Y = (v) => T + PH - ((v - min) / (max - min)) * PH;
-    const s = svg('svg', { width: W, height: H, class: 'og-svg' });
+    const minX = typData ? Math.min(clean[0].x, typData[0].x) : clean[0].x;
+    const maxX = typData ? Math.max(clean[n].x, typData[typData.length - 1].x) : clean[n].x;
+    const useTime = !monthly && maxX > minX && (Boolean(typData) || Boolean(m.cumulative) || /MINUTE|HOUR/i.test(m.timeUnit || ''));
+    const Xval = (xv) => (maxX <= minX ? L + PW / 2 : L + ((xv - minX) / (maxX - minX)) * PW);
+    const X = (i) => (useTime ? Xval(clean[i].x) : (n === 0 ? L + PW / 2 : L + (i / n) * PW));
+    const Y = (v) => T + PH - ((v - min) / (max - min)) * PH;
+    const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'og-svg' });
     const hasZero = labels.some((v) => v === 0);
     labels.forEach((v, k) => {
       const y = Y(v);
@@ -152,29 +216,127 @@
       const bw = last < 0 ? PW : Math.max(0, X(n) - bx);
       if (bw > 0) s.append(svg('rect', { x: bx, y: T, width: bw, height: PH, class: 'og-band' }));
     }
+    if (typData) {
+      const upPts = typData.map((p) => ({ x: Xval(p.x), y: Y(p.hi) }));
+      const loPts = [...typData].reverse().map((p) => ({ x: Xval(p.x), y: Y(p.lo) }));
+      const dBand = smoothPath(upPts, 'M') + smoothPath(loPts, 'L') + 'Z';
+      s.append(svg('path', { d: dBand, class: 'og-typ-band' }));
+    }
     if (last >= 0) {
       if (last === 0) {
         s.append(svg('circle', { cx: X(0), cy: Y(clean[0].y), r: 4, class: 'og-dot' }));
       } else {
-        const baseY = Y(Math.max(min, Math.min(max, 0)));
-        const line = clean.slice(0, last + 1).map((p, i) => `${i ? 'L' : 'M'}${X(i)},${Y(p.y)}`).join('');
-        s.append(svg('path', { d: `${line}L${X(last)},${baseY}L${X(0)},${baseY}Z`, class: 'og-area' }));
+        const mainPts = clean.slice(0, last + 1).map((p, i) => ({ x: X(i), y: Y(p.y) }));
+        const line = (m.cumulative || typData)
+          ? smoothPath(mainPts, 'M')
+          : mainPts.map((p, i) => `${i ? 'L' : 'M'}${p.x},${p.y}`).join('');
+        if (!typData) {
+          const baseY = Y(Math.max(min, Math.min(max, 0)));
+          s.append(svg('path', { d: `${line}L${mainPts[last].x},${baseY}L${mainPts[0].x},${baseY}Z`, class: 'og-area' }));
+        }
         s.append(svg('path', { d: line, class: 'og-line' }));
       }
     }
     const axisY = T + PH + band;
     if (band) s.append(svg('line', { x1: L, x2: L + PW, y1: axisY, y2: axisY, class: 'og-base' }));
-    const maxTicks = Math.max(2, Math.min(7, Math.floor(PW / 92) + 1));
-    const ticks = Math.min(maxTicks, clean.length);
-    const idx = ticks === 1 ? [0] : Array.from({ length: ticks }, (_, i) => Math.floor((i * n) / (ticks - 1) + 0.5));
-    idx.forEach((k, i) => {
-      const edge = monthly || ticks === 1 ? false : i === 0 || i === ticks - 1;
-      const gap = ticks === 1 ? PW : i === 0 ? X(idx[1]) - X(k) : i === ticks - 1 ? X(k) - X(idx[ticks - 2]) : 0;
-      const full = monthly ? monthName(clean[k].x, i === 0) : day(clean[k].x);
-      const t = svg('text', { x: X(k), y: T + PH + band + 21, class: 'og-axis', 'text-anchor': edge ? (i === 0 ? 'start' : 'end') : 'middle' });
-      t.textContent = edge ? fitEnd(full, Math.max(0, gap / 2 - 3)) : full;
-      s.append(t, svg('line', { x1: X(k), x2: X(k), y1: axisY, y2: axisY + 6, class: 'og-base' }));
-    });
+
+    const spanMs = maxX - minX;
+    const diffSrc = clean.length >= 2 ? clean : (typData || []);
+    const diffs = [];
+    for (let i = 1; i < diffSrc.length; i++) { const df = diffSrc[i].x - diffSrc[i - 1].x; if (df > 0) diffs.push(df); }
+    diffs.sort((a, b) => a - b);
+    const dtMs = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 0;
+    const isMinutes = !monthly && (/MINUTE/i.test(m.timeUnit || '') || (Boolean(m.cumulative) && spanMs > 0 && spanMs <= 120 * 60e3 && dtMs > 0 && dtMs <= 5 * 60e3));
+    const isHours = !monthly && !isMinutes && (/HOUR/i.test(m.timeUnit || '') || (spanMs > 0 && spanMs <= 72 * 3600e3 && dtMs > 0 && dtMs < 12 * 3600e3));
+    const isElapsedHrs = isHours && (Boolean(m.cumulative) || /NTH_/i.test(m.timeUnit || ''));
+
+    const addTick = (xPos, text, anchor) => {
+      const t = svg('text', { x: xPos, y: T + PH + band + 21, class: 'og-axis', 'text-anchor': anchor });
+      t.textContent = text;
+      s.append(t, svg('line', { x1: xPos, x2: xPos, y1: axisY, y2: axisY + 6, class: 'og-base' }));
+    };
+
+    if (isMinutes) {
+      const totalMin = Math.max(1, Math.round(spanMs / 60000));
+      const mStep = [1, 2, 5, 10, 15, 20, 30, 60].find((k) => totalMin / k <= 5) || Math.ceil(totalMin / 5);
+      const vals = [];
+      for (let v = 0; v < totalMin; v += mStep) vals.push(v);
+      if (vals.length && totalMin - vals[vals.length - 1] < mStep * 0.4) vals[vals.length - 1] = totalMin;
+      else vals.push(totalMin);
+      vals.forEach((v, i) => {
+        const lastTick = i === vals.length - 1;
+        const label = lastTick ? `${v} ${v === 1 ? 'minute' : 'minutes'}` : String(v);
+        addTick(Xval(minX + v * 60000), label, i === 0 ? 'start' : lastTick ? 'end' : 'middle');
+      });
+    } else if (isElapsedHrs) {
+      const totalHr = Math.max(1, Math.round(spanMs / 3600e3));
+      const hStep = [1, 2, 3, 4, 6, 8, 12, 24].find((k) => totalHr / k <= 6) || Math.ceil(totalHr / 6);
+      const vals = [];
+      for (let v = 0; v < totalHr; v += hStep) vals.push(v);
+      if (vals.length && totalHr - vals[vals.length - 1] < hStep * 0.4) vals[vals.length - 1] = totalHr;
+      else vals.push(totalHr);
+      vals.forEach((v, i) => {
+        const lastTick = i === vals.length - 1;
+        const label = lastTick ? `${v} ${v === 1 ? 'hour' : 'hours'}` : String(v);
+        addTick(Xval(minX + v * 3600e3), label, i === 0 ? 'start' : lastTick ? 'end' : 'middle');
+      });
+    } else if (isHours) {
+      const maxTicks = Math.max(2, Math.min(6, Math.floor(PW / 96) + 1));
+      const tickXs = Array.from({ length: maxTicks }, (_, i) => minX + (i / (maxTicks - 1)) * spanMs);
+      let prevRight = -Infinity;
+      tickXs.forEach((tx, i) => {
+        const d = new Date(tx);
+        const label = `${day(tx, false)}, ${d.toLocaleTimeString('en-US', { hour: 'numeric' })}`;
+        const px = Xval(tx);
+        const anchor = i === 0 ? 'start' : i === tickXs.length - 1 ? 'end' : 'middle';
+        const tw = measure(label);
+        const left = anchor === 'start' ? px : anchor === 'end' ? px - tw : px - tw / 2;
+        if (i > 0 && i < tickXs.length - 1 && left < prevRight + 8) return;
+        addTick(px, label, anchor);
+        prevRight = left + tw;
+      });
+    } else if (useTime && typData) {
+      const ticks = Math.max(2, Math.min(7, Math.floor(PW / 96) + 1));
+      const tickPts = Array.from({ length: ticks }, (_, i) => {
+        const tx = minX + (ticks === 1 ? 0 : (i / (ticks - 1)) * (maxX - minX));
+        return { x: Xval(tx), label: day(tx) };
+      });
+      const seen = new Set();
+      tickPts.forEach((tp, i) => {
+        const edge = ticks === 1 ? false : i === 0 || i === ticks - 1;
+        if (!edge && seen.has(tp.label)) return;
+        seen.add(tp.label);
+        let text = tp.label;
+        if (edge && ticks > 1) {
+          const nb = i === 0 ? tickPts[1] : tickPts[ticks - 2];
+          const gap = Math.abs(tp.x - nb.x);
+          const avail = Math.max(0, gap - measure(nb.label) / 2 - 8);
+          text = fitEnd(tp.label, avail);
+        }
+        addTick(tp.x, text, edge ? (i === 0 ? 'start' : 'end') : 'middle');
+      });
+    } else {
+      const maxTicks = Math.max(2, Math.min(7, Math.floor(PW / 92) + 1));
+      const ticks = Math.min(maxTicks, clean.length);
+      const idx = ticks === 1 ? [0] : Array.from({ length: ticks }, (_, i) => Math.floor((i * n) / (ticks - 1) + 0.5));
+      const labelsList = idx.map((k, i) => (monthly ? monthName(clean[k].x, i === 0 || new Date(clean[k].x).getMonth() === 0) : day(clean[k].x)));
+      const seen = new Set();
+      idx.forEach((k, i) => {
+        const edge = monthly || ticks === 1 ? false : i === 0 || i === ticks - 1;
+        const full = labelsList[i];
+        if (!monthly && !edge && seen.has(full)) return;
+        seen.add(full);
+        let text = full;
+        if (edge) {
+          const nbIdx = i === 0 ? 1 : ticks - 2;
+          const gap = Math.abs(X(k) - X(idx[nbIdx]));
+          const avail = Math.max(0, gap - measure(labelsList[nbIdx]) / 2 - 8);
+          text = fitEnd(full, avail);
+        }
+        addTick(X(k), text, edge ? (i === 0 ? 'start' : 'end') : 'middle');
+      });
+    }
+
     // Upload markers: snap each upload to its day/month point, clamp inside the plot before grouping,
     // and merge any markers within 21px so 16px boxes never collide or stack at the right edge.
     if (band) {
@@ -199,18 +361,75 @@
     s.append(guide, dot);
     const tip = el('div', 'og-tip');
     tip.hidden = true;
+    const tipTime = (x) => {
+      if (monthly) return monthName(x, true);
+      if (isMinutes) {
+        const mins = Math.max(0, Math.round((x - minX) / 60000));
+        return `${mins} ${mins === 1 ? 'minute' : 'minutes'} · ${new Date(x).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+      }
+      if (isHours) {
+        const hrs = Math.max(0, Math.round((x - minX) / 3600e3));
+        const ds = Math.floor(hrs / 24), rh = hrs % 24;
+        const elap = ds ? `${ds} ${ds === 1 ? 'day' : 'days'}${rh ? ` ${rh} ${rh === 1 ? 'hour' : 'hours'}` : ''}` : `${hrs} ${hrs === 1 ? 'hour' : 'hours'}`;
+        return `${elap} · ${day(x, false)}, ${new Date(x).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+      }
+      return longDay(x);
+    };
+    const typAt = (x) => {
+      if (!typData) return null;
+      const pad = dtMs || 0;
+      if (x < typData[0].x - pad || x > typData[typData.length - 1].x + pad) return null;
+      if (x <= typData[0].x) return typData[0];
+      if (x >= typData[typData.length - 1].x) return typData[typData.length - 1];
+      let i = 1;
+      while (i < typData.length && typData[i].x < x) i++;
+      const a = typData[i - 1], b = typData[i];
+      if (b.x <= a.x) return b;
+      const f = (x - a.x) / (b.x - a.x);
+      return { lo: a.lo + f * (b.lo - a.lo), hi: a.hi + f * (b.hi - a.hi) };
+    };
     s.addEventListener('mousemove', (e) => {
-      if (last < 0 || PW <= 0) return;
+      if (PW <= 0 || (!typData && last < 0)) return;
       const b = s.getBoundingClientRect();
-      const i = n === 0 ? 0 : Math.max(0, Math.min(last, Math.round(((e.clientX - b.left - L) / PW) * n)));
-      const py = Y(clean[i].y);
-      dot.setAttribute('cx', X(i)); dot.setAttribute('cy', py); dot.setAttribute('visibility', 'visible');
-      guide.setAttribute('x1', X(i)); guide.setAttribute('x2', X(i)); guide.setAttribute('visibility', 'visible');
-      tip.replaceChildren(el('div', 'og-tip-date', monthly ? monthName(clean[i].x, true) : longDay(clean[i].x)), el('div', 'og-tip-val', showFull[m.key](clean[i].y)));
+      const k = b.width > 0 ? W / b.width : 1;
+      const mx = (e.clientX - b.left) * k;
+      let gx, py, snapX, mainVal = null, showDot = false;
+      if (!useTime) {
+        if (last < 0) return;
+        const i = n === 0 ? 0 : Math.max(0, Math.min(last, Math.round(((mx - L) / PW) * n)));
+        gx = X(i); py = Y(clean[i].y); snapX = clean[i].x; mainVal = clean[i].y; showDot = true;
+      } else {
+        const tx = minX + Math.max(0, Math.min(1, (mx - L) / PW)) * (maxX - minX);
+        const inMain = last >= 0 && tx <= clean[last].x + (dtMs || 0) * 0.5;
+        if (inMain) {
+          let bestI = 0, bestD = Infinity;
+          for (let j = 0; j <= last; j++) { const dist = Math.abs(clean[j].x - tx); if (dist < bestD) { bestD = dist; bestI = j; } }
+          gx = X(bestI); py = Y(clean[bestI].y); snapX = clean[bestI].x; mainVal = clean[bestI].y; showDot = true;
+        } else if (typData) {
+          let bestP = typData[0], bestD = Infinity;
+          for (const tp of typData) { const dist = Math.abs(tp.x - tx); if (dist < bestD) { bestD = dist; bestP = tp; } }
+          gx = Xval(bestP.x); py = Y((bestP.lo + bestP.hi) / 2); snapX = bestP.x; showDot = false;
+        } else {
+          return;
+        }
+      }
+      if (showDot) { dot.setAttribute('cx', gx); dot.setAttribute('cy', py); dot.setAttribute('visibility', 'visible'); }
+      else dot.setAttribute('visibility', 'hidden');
+      guide.setAttribute('x1', gx); guide.setAttribute('x2', gx); guide.setAttribute('visibility', 'visible');
+      const kids = [el('div', 'og-tip-date', tipTime(snapX))];
+      if (typData) {
+        if (mainVal != null) kids.push(el('div', 'og-tip-row', el('i', 'og-leg-dot og-leg-main'), el('span', null, 'This video'), el('b', 'og-tip-main', showFull[m.key](mainVal))));
+        const tb = typAt(snapX);
+        if (tb) kids.push(el('div', 'og-tip-row og-tip-typ', el('i', 'og-leg-dot og-leg-typ'), el('span', null, 'Typical'), el('b', null, `${show[m.key](tb.lo)} – ${show[m.key](tb.hi)}`)));
+      } else if (mainVal != null) {
+        kids.push(el('div', 'og-tip-val', showFull[m.key](mainVal)));
+      }
+      tip.replaceChildren(...kids);
       tip.hidden = false;
-      tip.style.left = Math.max(0, Math.min(X(i) - tip.offsetWidth / 2, W - tip.offsetWidth)) + 'px';
-      const above = py - tip.offsetHeight - 16;
-      tip.style.top = (above >= 0 ? above : Math.min(H - tip.offsetHeight, py + 14)) + 'px';
+      tip.style.left = Math.max(0, Math.min(gx / k - tip.offsetWidth / 2, (b.width || W) - tip.offsetWidth)) + 'px';
+      const above = py / k - tip.offsetHeight - 16;
+      const below = py / k + 14;
+      tip.style.top = Math.max(0, above >= 0 ? above : Math.min(H - tip.offsetHeight, below)) + 'px';
     });
     s.addEventListener('mouseleave', () => { tip.hidden = true; dot.setAttribute('visibility', 'hidden'); guide.setAttribute('visibility', 'hidden'); });
     host.style.height = H + 'px';
@@ -220,29 +439,44 @@
   }
 
   function keyCard(data, period, ctx, opts = {}) {
+    const leg = el('div', 'og-chart-leg');
+    leg.hidden = true;
     const graph = el('div', 'og-chart');
     const foot = el('div', 'og-card-foot');
     const list = data.metrics;
     const hasMonthly = list.some((m) => m.monthly);
     let monthly = hasMonthly;
-    const deltas = list.map((m) => (m.total === null ? null : delta(m, period, opts.prevRange)));
+    const deltas = list.map((m) => (m.total === null || m.processing ? null : delta(m, period, opts.prevRange)));
     const blocks = list.map((m, i) => {
       const d = deltas[i];
+      const trendIcon = !d ? null
+        : d.dir === 'up' ? icon('down', 18, 'og-trend og-good', true)
+        : d.dir === 'down' ? icon('down', 18, 'og-trend')
+        : m.typical ? icon('check', 18, 'og-trend og-good') : null;
       const b = el('button', 'og-metric',
-        el('div', 'og-metric-label', m.label, m.clock ? icon('clock', 16, 'og-clock') : null, m.warn && opts.prevRange !== undefined ? icon('warn', 16, 'og-clock') : null),
-        el('div', 'og-metric-row', el('div', 'og-metric-total', m.total === null ? '—' : show[m.key](m.total)), d?.dir ? icon('down', 18, 'og-trend', d.dir === 'up') : null),
+        el('div', 'og-metric-label', el('span', 'og-metric-name', m.label), m.clock ? icon('clock', 16, 'og-clock') : null, m.warn && opts.prevRange !== undefined ? icon('warn', 16, 'og-clock') : null),
+        el('div', 'og-metric-row', el('div', 'og-metric-total', m.total === null || m.processing ? '—' : show[m.key](m.total)), trendIcon),
         d ? el('div', 'og-metric-delta', d.text) : null);
       b.type = 'button';
       b.onclick = () => pick(i);
       return b;
     });
     // Old block height: 108 with no comparison line, 110 with one, 114 when Views has one.
-    const bh = deltas.some((d, i) => d && list[i].label === 'Views') ? 114 : deltas.some(Boolean) ? 110 : 108;
+    const bh = deltas.some((d, i) => d && list[i].key === 'views') ? 114 : deltas.some(Boolean) ? 110 : 108;
     let cur = 0;
     let granEl = null;
     const draw = () => {
-      if (granEl) granEl.hidden = !list[cur]?.monthly;
-      chart(graph, list[cur], { uploads: data.uploads, monthly });
+      const m = list[cur];
+      if (granEl) granEl.hidden = !m?.monthly;
+      const showTypLeg = !(monthly && m?.monthly) && Array.isArray(m?.typicalSeries) && m.typicalSeries.length >= 2 && m.typicalSeries.some((p) => p.hi > 0 || p.lo > 0);
+      leg.hidden = !showTypLeg;
+      if (showTypLeg) {
+        leg.replaceChildren(
+          el('span', 'og-leg-item', el('i', 'og-leg-dot og-leg-main'), 'This video'),
+          el('span', 'og-leg-item', el('i', 'og-leg-dot og-leg-typ'), 'Typical performance'),
+        );
+      }
+      chart(graph, m, { uploads: data.uploads, monthly });
     };
     const pick = (i) => { cur = i; blocks.forEach((b, k) => b.classList.toggle('og-on', k === i)); draw(); };
     ctx.onResize?.(draw);
@@ -253,7 +487,7 @@
       granEl.append(mk('Monthly', true), mk('Daily', false));
       foot.append(granEl);
     }
-    const n = el('div', 'og-card og-keycard', el('div', 'og-metrics', ...blocks), graph, foot);
+    const n = el('div', 'og-card og-keycard', el('div', 'og-metrics', ...blocks), leg, graph, foot);
     n.style.setProperty('--bh', bh + 'px');
     if (opts.color) n.style.setProperty('--ac', opts.color);
     if (opts.fill) n.style.setProperty('--acf', opts.fill);
@@ -270,7 +504,7 @@
       const x = value < low ? 202 - off(low - value) : value > high ? 464 + off(value - high) : 202 + 262 * ((value - low) / (high - low || 1));
       const point = el('div', 'og-range-point');
       point.style.left = `calc(${((x / 664) * 100).toFixed(2)}% - 7px)`;
-      const badge = value < low ? icon('down', 24, 'og-trend') : value > high ? icon('down', 24, 'og-trend', true) : icon('check', 24, 'og-good');
+      const badge = value < low ? icon('down', 24, 'og-trend') : value > high ? icon('down', 24, 'og-trend og-good', true) : icon('check', 24, 'og-good');
       const label = el('div', 'og-range-label', badge,
         el('div', null, el('div', 'og-range-title', d.metric.title), el('div', 'og-range-sub', d.metric.subtitle)));
       label.style.left = `${(Math.max(0, Math.min(x - 27, 362)) / 664 * 100).toFixed(2)}%`;
@@ -315,60 +549,100 @@
 
   // The 48 hour / 60 minutes choice survives the card being rebuilt every minute, reset on entity switch.
   let rtMode = '48', rtEntity = '';
+  function miniSpark(vals) {
+    const n = vals.length;
+    const W = 44, H = 16, baseY = 15.5;
+    const max = Math.max(...vals, 1);
+    const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'og-rt-spark', 'aria-hidden': 'true' });
+    s.append(svg('line', { x1: 0, x2: W, y1: baseY, y2: baseY, class: 'og-rt-spark-base' }));
+    if (vals.some((v) => v > 0)) {
+      const pts = vals.map((v, i) => ({ x: (i / (n - 1)) * W, y: baseY - 1 - (Math.max(0, v) / max) * (baseY - 2.5) }));
+      const line = pts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join('');
+      s.append(svg('path', { d: `${line}L${W},${baseY - 0.5}L0,${baseY - 0.5}Z`, class: 'og-rt-spark-area' }));
+      s.append(svg('path', { d: line, class: 'og-rt-spark-line' }));
+    }
+    return s;
+  }
   function realtimeCard(rt, ctx, opts = {}) {
     if (!rt) return null;
-    const entKey = location.pathname;
+    const entMatch = location.pathname.match(/^\/(channel|video)\/([^/?#]+)/);
+    const entKey = entMatch ? `${entMatch[1]}:${entMatch[2]}` : location.pathname;
     if (entKey !== rtEntity) { rtEntity = entKey; rtMode = '48'; }
+    const has48 = !!rt.hours?.length;
     const has60 = !!rt.hours60?.length;
     const traffic = rt.topKind === 'TRAFFIC_SOURCE_TYPE';
     const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
     const sec = el('div', 'og-sec'), chartBox = el('div', 'og-rt-chart'), topBox = el('div', 'og-rt-top');
     const paint = () => {
-      const m60 = has60 && rtMode === '60';
+      const m60 = has60 && (rtMode === '60' || !has48);
       const vals = ((m60 ? rt.hours60 : rt.hours) || []).map(num);
+      const tsList = (m60 ? rt.timestamps60 : rt.timestamps48) || [];
       const rawTotal = m60 ? rt.views60 : rt.views48;
       const total = rawTotal != null && Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : (vals.length ? vals.reduce((a, b) => a + b, 0) : null);
       const top = (m60 ? rt.top60 : rt.top) || [];
       const max = Math.max(...vals, 1);
-      const bars = el('div', 'og-bars', ...vals.map((v) => { const b = el('i'); b.style.height = (v / max) * 100 + '%'; return b; }));
-      // Hover a bar: that hour's (or minute's) views, like the old card. Last bar = now.
+      const BW = 280, BH = 36, baseY = 35.5;
+      const svgBars = svg('svg', { viewBox: `0 0 ${BW} ${BH}`, width: '100%', height: BH, class: 'og-bars-svg', preserveAspectRatio: 'none' });
+      svgBars.append(svg('line', { x1: 0, x2: BW, y1: baseY, y2: baseY, class: 'og-rt-base' }));
+      const pitch = vals.length ? BW / vals.length : BW;
+      const gap = vals.length > 50 ? 0.9 : 1.3;
+      const bw = Math.max(1.2, pitch - gap);
+      const rects = vals.map((v, i) => {
+        const h = v > 0 ? Math.max(1.5, (v / max) * (baseY - 2)) : 0;
+        const r = svg('rect', { x: (i * pitch + gap / 2).toFixed(2), y: (baseY - h).toFixed(2), width: bw.toFixed(2), height: h.toFixed(2), rx: '0.8', class: 'og-rt-bar' });
+        svgBars.append(r);
+        return r;
+      });
+      // Hover a bar: that hour's (or minute's) views, like the old card. Prefer server timestamp when present.
       const tip = el('div', 'og-tip og-rt-tip');
       tip.hidden = true;
-      const t = (x) => x.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-      const date = (x) => x.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      const fmtT = (x) => x.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+      const fmtD = (x) => x.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
       const slotText = (i) => {
-        const d = new Date();
-        if (m60) { d.setSeconds(0, 0); d.setMinutes(d.getMinutes() - (vals.length - 1 - i)); return `${date(d)}, ${t(d)}`; }
-        d.setMinutes(0, 0, 0); d.setHours(d.getHours() - (vals.length - 1 - i));
-        return `${date(d)}, ${t(d)} – ${t(new Date(d.getTime() + 3600000))}`;
+        const rawTs = Number(tsList[i]);
+        const d = Number.isFinite(rawTs) && rawTs > 0 ? new Date(rawTs) : new Date();
+        if (!(Number.isFinite(rawTs) && rawTs > 0)) {
+          if (m60) { d.setSeconds(0, 0); d.setMinutes(d.getMinutes() - (vals.length - 1 - i)); }
+          else { d.setMinutes(0, 0, 0); d.setHours(d.getHours() - (vals.length - 1 - i)); }
+        }
+        if (m60) return `${fmtD(d)}, ${fmtT(d)}`;
+        return `${fmtD(d)}, ${fmtT(d)} – ${fmtT(new Date(d.getTime() + 3600000))}`;
       };
-      bars.addEventListener('mousemove', (ev) => {
-        const r = bars.getBoundingClientRect();
+      svgBars.addEventListener('mousemove', (ev) => {
+        const r = svgBars.getBoundingClientRect();
         if (!vals.length || !r.width) return;
         const i = Math.min(vals.length - 1, Math.max(0, Math.floor(((ev.clientX - r.left) / r.width) * vals.length)));
-        [...bars.children].forEach((b, j) => b.classList.toggle('og-on', j === i));
+        svgBars.classList.add('og-hovering');
+        rects.forEach((b, j) => b.classList.toggle('og-on', j === i));
         tip.replaceChildren(el('div', 'og-tip-date', slotText(i)), el('div', 'og-tip-val', `${int(vals[i])} views`));
         tip.hidden = false;
         const w = tip.offsetWidth;
         tip.style.left = Math.max(0, Math.min(ev.clientX - r.left - w / 2, r.width - w)) + 'px';
       });
-      bars.addEventListener('mouseleave', () => { tip.hidden = true; [...bars.children].forEach((b) => b.classList.remove('og-on')); });
+      svgBars.addEventListener('mouseleave', () => { tip.hidden = true; svgBars.classList.remove('og-hovering'); rects.forEach((b) => b.classList.remove('og-on')); });
       const labelLeft = m60 ? `-${vals.length || 60}m` : `-${vals.length || 48}h`;
       sec.replaceChildren(el('div', 'og-big', total == null ? '—' : int(total)), el('div', 'og-sub', m60 ? 'Views · Last 60 minutes' : 'Views · Last 48 hours'));
-      chartBox.replaceChildren(tip, bars, el('div', 'og-barlabels', el('span', null, labelLeft), el('span', null, 'Now')));
+      chartBox.replaceChildren(tip, svgBars, el('div', 'og-barlabels', el('span', null, labelLeft), el('span', null, 'Now')));
       topBox.hidden = !top.length;
       topBox.replaceChildren(el('div', 'og-rt-head', el('span', null, traffic ? 'Top traffic sources' : 'Top content'), el('span', null, 'Views')),
         ...top.map((v) => {
-          const val = el('span', 'og-rt-val', v.views == null ? '' : int(v.views));
-          // Traffic sources: a plain name, no thumbnail, nothing to open.
-          if (traffic) return el('div', 'og-rt-row og-rt-src', el('span', 'og-rt-name', window.OGTabs?.kit?.label?.('TRAFFIC_SOURCE_TYPE', v.id) || v.title || v.id || ''), val);
+          const vNum = v.views == null ? null : num(v.views);
+          const val = el('span', 'og-rt-val', vNum == null ? '—' : int(vNum));
+          // Traffic sources: a plain name, no thumbnail, optional sparkline, nothing to open.
+          if (traffic) {
+            const label = window.OGTabs?.kit?.label?.('TRAFFIC_SOURCE_TYPE', v.id) || v.title || v.id || '';
+            const spark = Array.isArray(v.spark) && v.spark.length >= 2 ? miniSpark(v.spark) : null;
+            const row = el('div', 'og-rt-row og-rt-src', el('span', 'og-rt-name', label), val, spark);
+            if (vNum != null && total > 0) row.title = `${int(vNum)} views (${((vNum / total) * 100).toFixed(1)}%)`;
+            return row;
+          }
           const row = el('div', 'og-rt-row' + (v.id && ctx.video ? ' og-clickable' : ''), thumb(v, 'og-rt-thumb'), el('span', 'og-rt-name', v.title), val);
           if (v.id && ctx.video) row.onclick = () => ctx.video(v.id);
           return row;
         }));
     };
     let tog = null;
-    if (has60) {
+    if (has48 && has60) {
       const mk = (name, mode) => {
         const b = el('button', null, name);
         b.type = 'button';
@@ -396,12 +670,15 @@
     AVERAGE_WATCH_TIME: ['Average view duration', (v) => clock(v)],
   };
   const age = (ms) => {
-    const h = Math.max(0, Math.floor((Date.now() - ms) / 3.6e6)), d = Math.floor(h / 24);
-    return `First ${d ? `${d} days ` : ''}${h % 24} hours`;
+    const mins = Math.max(1, Math.floor((Date.now() - ms) / 60000));
+    if (mins < 60) return `First ${mins} ${mins === 1 ? 'minute' : 'minutes'}`;
+    const h = Math.floor(mins / 60), d = Math.floor(h / 24), rh = h % 24;
+    const ds = d ? `${d} ${d === 1 ? 'day' : 'days'} ` : '';
+    return `First ${ds}${rh} ${rh === 1 ? 'hour' : 'hours'}`;
   };
   function latestCard(v, ctx) {
     if (!v) return null;
-    const trend = (t) => (t === 'TREND_TYPE_DOWN' ? icon('down', 18, 'og-trend') : t === 'TREND_TYPE_UP' ? icon('down', 18, 'og-trend', true) : t === 'TREND_TYPE_TYPICAL' ? icon('check', 18, 'og-good') : el('span', 'og-noicon'));
+    const trend = (t) => (t === 'TREND_TYPE_DOWN' ? icon('down', 18, 'og-trend') : t === 'TREND_TYPE_UP' ? icon('down', 18, 'og-trend og-good', true) : t === 'TREND_TYPE_TYPICAL' ? icon('check', 18, 'og-good') : el('span', 'og-noicon'));
     return el('div', 'og-card og-latest',
       el('div', 'og-latest-head', 'Latest content'),
       el('div', 'og-latest-thumb', thumb({ thumb: v.thumb43 || v.thumb }, 'og-latest-img'), el('div', 'og-latest-name', v.title)),
@@ -511,9 +788,10 @@
     return wrap;
   }
 
-  // "Oct 8 – Nov 4, 2026" or "Oct 12 – 20, 2026" when both dates share a month.
+  // "Oct 8 – Nov 4, 2026", "Oct 12 – 20, 2026" when sharing a month, or "Dec 22, 2026" for one day.
   function rangeText(a, b) {
     const A = new Date(a), B = new Date(b);
+    if (A.getDate() === B.getDate() && A.getMonth() === B.getMonth() && A.getFullYear() === B.getFullYear()) return day(a);
     const same = A.getMonth() === B.getMonth() && A.getFullYear() === B.getFullYear();
     return same ? `${day(a, false)} – ${B.getDate()}, ${B.getFullYear()}` : `${day(a, A.getFullYear() !== B.getFullYear())} – ${day(b)}`;
   }
@@ -595,5 +873,5 @@
   }
 
   const closePickers = () => { if (closeOpenPicker) closeOpenPicker(); };
-  window.OGUI = { render: renderOverview, realtimeCard, rangeText, el, svg, icon, button, thumb, keyCard, shell, compact, int, money, clock, day, hours, chart, periodPicker, closePickers, delta, safeCard, show, showFull };
+  window.OGUI = { render: renderOverview, realtimeCard, rangeText, smoothPath, el, svg, icon, button, thumb, keyCard, shell, compact, int, money, clock, day, hours, chart, periodPicker, closePickers, delta, safeCard, show, showFull };
 })();

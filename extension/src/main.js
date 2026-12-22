@@ -184,7 +184,7 @@
     const video = r.kind === 'video', id = r.id;
     const saved = video ? vstore : store;
     const stale = () => mine !== token || !root || signal.aborted;
-    let isShort = false, monetized = true;
+    let isShort = false, monetized = null;
     wantPeriod = periodKey;
     const busy = () => { tabCache = null; root?.classList.add('og-busy'); };
     const curPeriod = () => wantPeriod || periodKey;
@@ -281,22 +281,49 @@
 
   function isDark() {
     const html = document.documentElement;
-    if (html.hasAttribute('dark') || html.hasAttribute('light')) sawDarkAttr = true;
-    const attr = html.getAttribute('dark');
-    if (attr !== null && attr !== 'false') return true;
+    const hosts = [html, document.body, document.querySelector?.('ytcp-app')].filter(Boolean);
+    for (const h of hosts) {
+      if (h.hasAttribute('dark') || h.hasAttribute('light')) {
+        if (h === html) sawDarkAttr = true;
+        const attr = h.getAttribute('dark');
+        if (attr !== null && attr !== 'false') return true;
+      }
+    }
     if (sawDarkAttr) return false;
     return /DARK/.test(window.ytcfg?.get?.('INNERTUBE_CONTEXT')?.client?.userInterfaceTheme || '');
   }
 
+  function darkHostBg() {
+    for (const el of [document.body, document.documentElement]) {
+      if (!el) continue;
+      const bg = getComputedStyle(el).backgroundColor;
+      const m = /^rgba?\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\s*\)$/.exec(bg || '');
+      if (!m) continue;
+      const a = m[4] == null ? 1 : Number(m[4]);
+      const avg = (Number(m[1]) + Number(m[2]) + Number(m[3])) / 3;
+      if (a > 0.5 && avg < 60) return bg;
+    }
+    return null;
+  }
+
   function syncDark() {
     const dark = isDark();
-    if (root) root.classList.toggle('og-dark', dark);
+    if (!root) return;
+    root.classList.toggle('og-dark', dark);
+    if (dark) {
+      const bg = darkHostBg();
+      if (bg) root.style.setProperty('--bg', bg);
+      else root.style.removeProperty('--bg');
+    } else {
+      root.style.removeProperty('--bg');
+    }
   }
 
   function ensureThemeObs() {
     if (themeObs || typeof MutationObserver === 'undefined' || !document.documentElement) return;
     themeObs = new MutationObserver(() => { try { syncDark(); } catch { /* ignore */ } });
     themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['dark', 'light'] });
+    if (document.body) themeObs.observe(document.body, { attributes: true, attributeFilter: ['dark', 'light'] });
   }
 
   function start(r) {
@@ -374,7 +401,8 @@
   function watchNative() {
     if (document.hidden) return;
     const ds = document.documentElement.dataset, m = location.pathname.match(LIST);
-    if (!m || /[?&]d=ud(?:&|$)/i.test(location.search) || document.querySelector('ytcp-uploads-dialog')) { waited.content = 0; return; }
+    if (!m) { waited.content = 0; return; }
+    if (/[?&]d=ud(?:&|$)/i.test(location.search) || document.querySelector('ytcp-uploads-dialog')) { waited.content = 0; return; }
     if (seen.ch !== m[1]) { seen.ch = m[1]; seen.content = false; waited.content = 0; }
     if (ds.ogContent !== '1' || seen.content) return;
     if (document.querySelector('ytcp-content-section, ytcp-video-section')?.getBoundingClientRect().height > 200) { seen.content = true; return; }

@@ -62,7 +62,7 @@
           : ['EXTERNAL_VIEWS', 'EXTERNAL_WATCH_TIME', 'SUBSCRIBERS_NET_CHANGE', 'TOTAL_ESTIMATED_EARNINGS'], FAIL_PAGE)],
       ],
       left: [['ret', retention()], ['reth', retentionHighlights()], ['shortsEng', shortsEngagement()], ['traffic', trafficTypes()]],
-      right: [['rt', card({ latestActivityCardConfig: { tableLimit: 3, includeSubsData: false } }, HIDE, REALTIME)]],
+      right: [['rt', card({ latestActivityCardConfig: { tableLimit: 5, includeSubsData: false } }, HIDE, REALTIME)]],
     }),
     REACH: (isShort) => ({
       top: [['km', keyMetrics(isShort

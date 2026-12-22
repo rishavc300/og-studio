@@ -141,8 +141,15 @@
     const maxOff = rawMaxOff != null && rawMaxOff > 0 ? rawMaxOff : null;
     const at = (i) => (maxOff == null ? i / (n - 1) : Math.max(0, Math.min(1, offs[i] / (maxOff <= 1.0001 ? 1 : 100))));
     const tp = vd?.typicalPerformance;
-    const lower = Array.isArray(tp?.lowerBoundaryValues) ? tp.lowerBoundaryValues.map(num) : null;
-    const upper = Array.isArray(tp?.upperBoundaryValues) ? tp.upperBoundaryValues.map(num) : null;
+    let lower = Array.isArray(tp?.lowerBoundaryValues) ? tp.lowerBoundaryValues.map(num) : null;
+    let upper = Array.isArray(tp?.upperBoundaryValues) ? tp.upperBoundaryValues.map(num) : null;
+    if (isFrac && lower && upper) {
+      const typRawMax = Math.max(...upper.filter((v) => v != null), 0);
+      if (typRawMax > 0 && typRawMax <= 1.5) {
+        lower = lower.map((v) => (v == null ? null : v * 100));
+        upper = upper.map((v) => (v == null ? null : v * 100));
+      }
+    }
     const typical = lower && upper && lower.length >= 2 && upper.length >= 2 ? { lower, upper } : null;
     const moments = (vd?.highlights || []).map((h) => {
       const kind = String(h?.type || '').replace(/^HIGHLIGHT_TYPE_/, '');
@@ -189,14 +196,20 @@
       if (maxY > 100 && 100 % step) g.append(svg('line', { x1: L, x2: W - R, y1: Y(100), y2: Y(100), class: 'og-vret-grid og-vret-100' }));
       if (typical) {
         const tn = Math.min(typical.upper.length, typical.lower.length);
-        const upPts = Array.from({ length: tn }, (_, i) => `${i ? 'L' : 'M'}${xf(i / (tn - 1)).toFixed(1)},${Y(typical.upper[i] ?? 0).toFixed(1)}`).join('');
-        const loPts = Array.from({ length: tn }, (_, i) => tn - 1 - i).map((i) => `L${xf(i / (tn - 1)).toFixed(1)},${Y(typical.lower[i] ?? 0).toFixed(1)}`).join('');
-        g.append(svg('path', { d: `${upPts}${loPts}Z`, class: 'og-vret-typ' }));
+        const typX = (i) => (tn === n ? X(i) : xf(i / (tn - 1)));
+        const upPts = Array.from({ length: tn }, (_, i) => ({ x: typX(i), y: Y(typical.upper[i] ?? 0) }));
+        const loPts = Array.from({ length: tn }, (_, i) => ({ x: typX(tn - 1 - i), y: Y(typical.lower[tn - 1 - i] ?? 0) }));
+        const sp = U().smoothPath;
+        const dTyp = sp
+          ? `${sp(upPts, 'M')}${sp(loPts, 'L')}Z`
+          : `${upPts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join('')}${loPts.map((p) => `L${p.x.toFixed(1)},${p.y.toFixed(1)}`).join('')}Z`;
+        g.append(svg('path', { d: dTyp, class: 'og-vret-typ' }));
       }
       // Shade the intro, the stretch the "still watching" number is about.
       const intro = moments.find((m) => m.kind === 'INTRO' && m.last != null && m.last > 0 && m.last < n);
       if (intro) g.append(svg('rect', { x: xf(0), y: T, width: Math.max(0, X(intro.last) - xf(0)), height: H - T - B, class: 'og-vret-intro' }));
-      const line = pts.map((v, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join('');
+      const mainPts = pts.map((v, i) => ({ x: X(i), y: Y(v) }));
+      const line = U().smoothPath ? U().smoothPath(mainPts, 'M') : mainPts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join('');
       g.append(svg('path', { d: `${line}L${X(n - 1).toFixed(1)},${Y(0)}L${X(0).toFixed(1)},${Y(0)}Z`, class: 'og-vret-area' }));
       g.append(svg('path', { d: line, class: 'og-vret-line' }));
       [[0, 'start'], [0.5, 'middle'], [1, 'end']].forEach(([f, anchor]) => {
@@ -226,6 +239,8 @@
       tip.hidden = false;
       const w = tip.offsetWidth;
       tip.style.left = Math.max(0, Math.min(x / k - w / 2, r.width - w)) + 'px';
+      const above = y / k - tip.offsetHeight - 10;
+      tip.style.top = Math.max(0, above >= 0 ? above : Math.min(H - tip.offsetHeight, y / k + 12)) + 'px';
     });
     host.addEventListener('mouseleave', () => { tip.hidden = true; if (cursor) cursor.style.display = dot.style.display = 'none'; });
     opts.onDraw?.(draw);
@@ -278,7 +293,7 @@
     if (!metrics && data.kmCard) { try { metrics = D().metricsOf(data.kmCard); } catch { metrics = null; } }
     metrics = (metrics || []).filter((m) => m && show[m.key] && (m.total === null || Number.isFinite(m.total))).slice(0, 5);
     const pts = metrics[0]?.series || [];
-    const range = pts.length ? rangeText(pts[0].x, pts[pts.length - 1].x) : '';
+    const range = pts.length ? (s.periodKey === 'since_publish' ? `${U().day(pts[0].x)} – Now` : rangeText(pts[0].x, pts[pts.length - 1].x)) : '';
     const ends = pts.length ? [pts[0].x, pts[pts.length - 1].x] : null;
     const P = s.periodKey === 'since_publish' ? LIFE : period.label === 'Custom' ? range : period.label || '';
 
@@ -341,7 +356,7 @@
     const more = tab !== 'Overview' && (data.kmCard || cards.km) ? () => s.explore('card', data.kmCard || cards.km) : () => s.explore('key');
     const [color, fill] = COLORS[tab] || [];
     if (metrics.length) {
-      try { key = keyCard({ metrics, uploads: [] }, period, ctx, { more, ...(color ? { color, fill } : {}) }); } catch (e) { console.warn('[OG Studio]', e); key = null; }
+      try { key = keyCard({ metrics, uploads: [] }, period, ctx, { prevRange: '', more, ...(color ? { color, fill } : {}) }); } catch (e) { console.warn('[OG Studio]', e); key = null; }
       if (key && metrics.length > 4) key.node.classList.add('og-v5');
     }
     const keyNode = key ? key.node : failed.km ? card('Key numbers', P, empty(FAIL), null, 'og-vfail og-vkeyfail') : null;
@@ -351,8 +366,10 @@
     let headline = '';
     const head = cards.header?.personalizedHeaderCardData?.title;
     if (typeof head === 'string') headline = head.trim();
+    const subtitle = (typeof data.subtitle === 'string' ? data.subtitle.trim() : '')
+      || (typeof cards.header?.personalizedHeaderCardData?.subtitle === 'string' ? cards.header.personalizedHeaderCardData.subtitle.trim() : '');
     // data.title is Studio's headline sentence when it comes from the header card, not the video's name.
-    if (name && (name === headline || /^(This|Your) (video|Short) /i.test(name))) { headline = headline || name; name = ''; }
+    if (name && (name === headline || /^(This|Your|People|Nice|Great|Keep|Way) /i.test(name))) { headline = headline || name; name = ''; }
     const vidId = (window.location.pathname.match(/\/video\/([\w-]{6,})/) || [])[1] || cards.reth?.audienceRetentionHighlightsCardData?.videosData?.[0]?.videoId;
     if (!name && vidId) {
       // The video's own name, when any card on this tab happens to carry it.
@@ -376,7 +393,10 @@
       const stack = [isShort ? build('shortsEng') : null, safeCard(() => B.ret(false), 'Audience retention'), build('traffic')].filter(Boolean);
       const rt = failed.rt ? card('Realtime', null, empty(FAIL), null, 'og-rt og-vfail') : safeCard(() => U().realtimeCard(data.realtime, s, { hideSubs: true }), 'Realtime');
       body = el('div', 'og-cols og-vcols',
-        el('div', 'og-main', headline ? el('h2', 'og-title', headline) : null, keyNode,
+        el('div', 'og-main',
+          headline ? el('h2', 'og-title', headline) : null,
+          subtitle ? el('div', 'og-subtitle', subtitle) : null,
+          keyNode,
           stack.length ? el('div', 'og-vstack', ...stack) : null,
           !keyNode && !stack.length ? el('div', 'og-vstack', card(`${isShort ? 'Short' : 'Video'} analytics`, null, empty(Object.values(failed).some(Boolean) ? FAIL : NONE))) : null),
         el('div', 'og-rail', rt));

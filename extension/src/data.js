@@ -410,19 +410,40 @@
       const totalRaw = toNum(p?.total);
       const anomalies = (p?.anomalies || []).filter(Boolean);
       const missingDates = anomalies.filter((a) => /TEMP/.test(a.permanence || '') && /DATA_MI/.test(a.impact || '')).map((a) => toNum(a.startDate)).filter((x) => x != null);
-      const firstX = toNum(p?.mainSeries?.datums?.[0]?.x) || 0;
+      const series = (p?.mainSeries?.datums || [])
+        .filter((d) => d && toNum(d.x) != null)
+        .map((d) => ({ x: toNum(d.x), y: toNum(d.y) ?? 0 }))
+        .sort((a, b) => a.x - b.x);
+      const firstX = series[0]?.x ?? 0;
+      const missingFrom = missingDates.length ? Math.min(...missingDates) : null;
+      const rawTyp = (p?.typicalPerformanceSeries?.datums || [])
+        .filter((d) => d && toNum(d.x) != null)
+        .map((d) => {
+          const lo = toNum(d.lowerY) ?? 0, hi = toNum(d.upperY) ?? 0;
+          return lo <= hi ? { x: toNum(d.x), lo, hi } : { x: toNum(d.x), lo: hi, hi: lo };
+        })
+        .sort((a, b) => a.x - b.x);
+      const typicalSeries = rawTyp.length >= 2 && rawTyp.some((d) => d.hi > 0 || d.lo > 0) ? rawTyp : null;
+      const tLow = toNum(r?.lowerBound), tHigh = toNum(r?.upperBound);
+      const typical = r && (tLow != null || tHigh != null) && (tLow ?? 0) <= (tHigh ?? 0)
+        ? { low: tLow ?? 0, high: tHigh ?? 0 } : null;
+      const processing = metric === 'TOTAL_ESTIMATED_EARNINGS' && (totalRaw === null || (totalRaw === 0 && missingFrom != null && (!series.length || missingFrom <= firstX)));
       return {
         ...metricDef(metric),
         metric,
         total: totalRaw !== null && !(metric === 'POST_SUBSCRIBERS_NET_CHANGE' && !totalRaw) ? totalRaw : null,
         previous: toNum(p?.previousTotal),
-        typical: r ? { low: toNum(r.lowerBound), high: toNum(r.upperBound) } : null,
-        series: (p?.mainSeries?.datums || []).filter((d) => d && toNum(d.x) != null).map((d) => ({ x: toNum(d.x), y: toNum(d.y) ?? 0 })),
+        typical,
+        typicalSeries,
+        timeUnit: p?.mainSeries?.timeUnit || '',
+        cumulative: Boolean(p?.mainSeries?.isCumulative),
+        processing,
+        series,
         monthly: null,
         clock: anomalies.some((a) => /TEMP/.test(a.permanence || '')),
-        warn: anomalies.some((a) => /PERMANENT/.test(a.permanence || '') && /INFORMATION/.test(a.impact || '') && (toNum(a.endDate) || 0) > firstX),
+        warn: anomalies.some((a) => /PERMANENT/.test(a.permanence || '') && /INFORMATION/.test(a.impact || '') && (a.endDate == null || (toNum(a.endDate) || 0) > firstX)),
         // Days YouTube hasn't finished counting: the old chart stops the line and shades them grey.
-        missingFrom: missingDates.length ? Math.min(...missingDates) : null,
+        missingFrom,
       };
     });
   }
@@ -452,23 +473,62 @@
     const d60 = named(/60_MINUTES/) || (d48 && named(/48_HOURS/) && datas[1] && datas[1] !== d48 ? datas[1] : null);
     if (!d48 && !d60) return null;
     const vids = videoMap(card);
-    const series = (data) => colValues(data?.mainChartData?.metricColumns?.[0]).map((v) => toNum(v) ?? 0);
+    const srcTitles = entityMaps(card).trafficSources || {};
+    const series = (data) => {
+      const col = data?.mainChartData?.metricColumns?.[0];
+      const undef = new Set(col?.undefinedValueIndices || []);
+      return colValues(col).map((v, i) => (undef.has(i) ? 0 : (toNum(v) ?? 0)));
+    };
+    const timestamps = (data) => colValues(data?.mainChartData?.dimensionColumns?.[0]).map(toNum);
+    const sparkOf = (data) => {
+      const sc = data?.sparkChartData;
+      const dCols = sc?.dimensionColumns || [];
+      const mCol = sc?.metricColumns?.[0];
+      if (!mCol || !dCols.length) return {};
+      const tsCol = dCols.find((c) => /HOUR|MINUTE|DAY/i.test(c?.dimension?.type || '')) || dCols[0];
+      const idCol = dCols.find((c) => c !== tsCol) || dCols[1];
+      if (!idCol) return {};
+      const tsVals = colValues(tsCol).map(toNum);
+      const idVals = colValues(idCol);
+      const mVals = colValues(mCol);
+      const undef = new Set(mCol.undefinedValueIndices || []);
+      const grouped = Object.create(null);
+      for (let i = 0; i < idVals.length; i++) {
+        const id = idVals[i];
+        if (id == null || id === '') continue;
+        const k = String(id);
+        if (!grouped[k]) grouped[k] = [];
+        grouped[k].push({ t: tsVals[i] ?? i, v: undef.has(i) ? 0 : (toNum(mVals[i]) ?? 0) });
+      }
+      const out = Object.create(null);
+      for (const k of Object.keys(grouped)) {
+        out[k] = grouped[k].sort((a, b) => a.t - b.t).map((p) => p.v);
+      }
+      return out;
+    };
     const sum = (list) => list.reduce((a, b) => a + b, 0);
     const top = (data) => {
       const ids = colValues(data?.topEntitiesData?.dimensionColumns?.[0]);
       const counts = colValues(data?.topEntitiesData?.metricColumns?.[0]);
-      return ids.map((id, i) => ({ ...(vids[id] || { id, title: '' }), views: toNum(counts[i]) }));
+      const undef = new Set(data?.topEntitiesData?.metricColumns?.[0]?.undefinedValueIndices || []);
+      const sparks = sparkOf(data);
+      return ids.map((id, i) => ({
+        ...(vids[id] || { id, title: srcTitles[id]?.title || '' }),
+        views: undef.has(i) ? 0 : toNum(counts[i]),
+        spark: sparks[String(id)] || null,
+      }));
     };
     const kindOf = (data) => data?.topEntitiesData?.dimensionColumns?.[0]?.dimension?.type || null;
     const hours = d48 ? series(d48) : [], top48 = d48 ? top(d48) : [];
     const hours60 = d60 ? series(d60) : [], top60 = d60 ? top(d60) : [];
+    const timestamps48 = d48 ? timestamps(d48) : [], timestamps60 = d60 ? timestamps(d60) : [];
     // Studio names the kind. If it ever stops: any row matching a video means top videos (handles deleted/private videos).
     const rows = top48.length ? top48 : top60;
     const guess = rows.length ? (rows.some((r) => vids[r.id]) ? 'VIDEO' : 'TRAFFIC_SOURCE_TYPE') : null;
     return {
       subs: toNum(colValues(d?.lifetimeSubsData?.metricColumns?.[0])[0]),
-      hours, views48: d48 ? sum(hours) : null, top: top48,
-      hours60, views60: d60 ? sum(hours60) : null, top60,
+      hours, timestamps48, views48: d48 ? sum(hours) : null, top: top48,
+      hours60, timestamps60, views60: d60 ? sum(hours60) : null, top60,
       topKind: kindOf(d48) || kindOf(d60) || guess,
     };
   }
@@ -543,7 +603,14 @@
         const daily = metricsOf({ keyMetricCardData: km.keyMetricCardData.secondaryMetricData });
         metrics.forEach((m) => {
           const d = daily.find((x) => (m.metric && x.metric === m.metric) || x.label === m.label);
-          if (d) { m.monthly = m.series; m.series = d.series; }
+          if (d) {
+            m.monthly = m.series;
+            m.series = d.series;
+            m.missingFrom = d.missingFrom;
+            m.timeUnit = d.timeUnit;
+            m.cumulative = d.cumulative;
+            m.typicalSeries = d.typicalSeries;
+          }
         });
       });
     }
@@ -563,14 +630,14 @@
     return readRealtime(r.cards || []);
   }
 
-  const realtimeCard = (includeSubsData) => ({
+  const realtimeCard = (includeSubsData, tableLimit = 3) => ({
     autoUpdateInterval: 'ANALYTICS_AUTO_UPDATE_INTERVAL_REALTIME', failureMode: 'ANALYTICS_CARD_FAILURE_MODE_HIDE',
-    latestActivityCardConfig: { tableLimit: 3, includeSubsData },
+    latestActivityCardConfig: { tableLimit, includeSubsData },
   });
   async function getVideoRealtime(videoId) {
     const r = await post('yta_web/get_cards', {
       screenConfig: screenConfig({ videoId }, { timePeriodType: 'ANALYTICS_TIME_PERIOD_TYPE_FOUR_WEEKS' }),
-      cardConfigs: [realtimeCard(false)],
+      cardConfigs: [realtimeCard(false, 5)],
       fetchingType: 'FETCHING_TYPE_BACKGROUND',
     });
     return readRealtime(r.cards || []);
@@ -601,8 +668,16 @@
     const undef = new Set(col.undefinedValueIndices || []);
     return colValues(col).filter((_, i) => !undef.has(i));
   }
-  // No response says "this is a Short": Shorts show by their feed numbers.
-  function looksShort(cardsById) {
+  // Prefer explicit sideEntities contentType for this video; fall back to Shorts feed numbers.
+  function looksShort(cardsById, videoId) {
+    for (const c of Object.values(cardsById || {})) {
+      for (const v of c?.sideEntities?.videos || []) {
+        const e = v?.entityData;
+        if (!e || (videoId && e.videoId && e.videoId !== videoId)) continue;
+        if (e.contentType === 'CREATOR_CONTENT_TYPE_SHORTS') return true;
+        if (e.contentType === 'CREATOR_CONTENT_TYPE_VIDEO_ON_DEMAND') return false;
+      }
+    }
     const stayed = vtrValues(cardsById.shortsEng);
     if (stayed.some((v) => Number(v) > 0)) return true;
     if (metricIn(cardsById.ret?.audienceRetentionCardData?.sumData, 'SHORTS_FEED_IMPRESSIONS_VTR') > 0) return true;
@@ -649,7 +724,7 @@
       if (!cardOk(c) && explicitSet.has(x.idx)) failedById[x.id] = true;
     }
 
-    const isShort = (opts.isShort != null || knownShort !== null) ? asShort : looksShort(cardsById);
+    const isShort = (opts.isShort != null || knownShort !== null) ? asShort : looksShort(cardsById, videoId);
     if (!isShort) delete failedById.shortsEng;
     // Only cache positive Short detections so 0-view or short-period Shorts are never locked as long-form.
     if (isShort) shortCache[videoId] = true;
@@ -657,11 +732,12 @@
     if (isShort && !asShort && opts.isShort == null && knownShort === null) return getVideoTab(videoId, periodKey, tabName, { ...opts, isShort: true });
 
     const kmCard = cardsById.km || null;
+    const kmTabsArr = kmCard?.keyMetricCardData?.keyMetricTabs || [];
+    const revTab = kmTabsArr.find((t) => t.metricTabConfig?.metric === 'TOTAL_ESTIMATED_EARNINGS');
+    const earned = toNum(revTab?.primaryContent?.total);
+    const monetized = rev === true || (earned != null && earned !== 0) || (rev === null && Boolean(revTab));
     let metrics = [];
-    try { metrics = metricsOf(kmCard).filter((m) => m.total !== null); } catch { /* checked below */ }
-    const earned = toNum((kmCard?.keyMetricCardData?.keyMetricTabs || [])
-      .find((t) => t.metricTabConfig?.metric === 'TOTAL_ESTIMATED_EARNINGS')?.primaryContent?.total);
-    const monetized = rev === true || (earned != null && earned !== 0);
+    try { metrics = metricsOf(kmCard).filter((m) => m.total !== null || (m.key === 'revenue' && monetized)); } catch { /* checked below */ }
     if (!monetized) metrics = metrics.filter((m) => m.key !== 'revenue');
     // Demonetized / 0-revenue videos on Revenue tab or healthy 0-view cards should stay inside OG Studio.
     if (!metrics.length && tabId !== 'REVENUE' && !cardOk(kmCard)) {
@@ -671,8 +747,9 @@
     }
     let realtime = null;
     try { realtime = cardsById.rt ? readRealtime([cardsById.rt]) : null; } catch (e) { console.warn('[OG Studio]', e); }
+    const header = cardsById.header?.personalizedHeaderCardData;
     return {
-      monetized, isShort, tab: tabName, title: cardsById.header?.personalizedHeaderCardData?.title || '',
+      monetized, isShort, tab: tabName, title: header?.title || '', subtitle: header?.subtitle || '',
       metrics, realtime, cardsById, failedById, kmCard, slots,
     };
   }
@@ -766,14 +843,17 @@
       const pid = e?.playlistId || e?.id;
       if (pid) playlists[pid] = e;
     }
-    for (const t of card?.sideEntities?.trafficSources || []) {
+    for (const t of [...(card?.sideEntities?.trafficSources || []), ...(card?.sideEntities?.trafficSourceTypes || [])]) {
       const e = t?.entityData;
-      if (e && (e.id || e.trafficSourceId)) trafficSources[e.id || e.trafficSourceId] = e;
+      const eid = e && (e.id || e.trafficSourceId || e.typeId || e.type);
+      if (e && eid) trafficSources[eid] = { ...e, title: e.title || e.displayName || e.name || '' };
       // Live YouTube shape: { id: { typeId, detail }, metadata: { title, helpText } }
-      const title = t?.metadata?.title;
+      const title = t?.metadata?.title || t?.displayName || t?.title;
       if (title && t?.id && typeof t.id === 'object') {
-        if (t.id.detail) trafficSources[t.id.detail] = { title, helpText: t.metadata.helpText || '' };
+        if (t.id.detail) trafficSources[t.id.detail] = { title, helpText: t.metadata?.helpText || '' };
         if (t.id.typeId) trafficSources[t.id.typeId] = trafficSources[t.id.typeId] || { title };
+      } else if (title && typeof t?.id === 'string') {
+        trafficSources[t.id] = trafficSources[t.id] || { title };
       }
     }
     return { videos, channels, playlists, trafficSources };

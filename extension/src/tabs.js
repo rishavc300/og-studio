@@ -687,7 +687,11 @@
     const body = el('div', 'og-tabbody');
     body.style.setProperty('--tc', color);
     let key1 = null;
-    if (metrics?.length) { key1 = keyCard({ metrics, uploads: [] }, period, s, { color, fill, more: () => s.explore('card', kc) }); body.append(key1.node); }
+    if (metrics?.length) {
+      key1 = keyCard({ metrics, uploads: [] }, period, s, { color, fill, more: () => s.explore('card', kc) });
+      if (metrics.length > 4) key1.node.classList.add('og-v5');
+      body.append(key1.node);
+    }
     else s.onResize?.(null);
     const end = ends?.[1] != null ? U().day(ends[1]) : P;
     const OV = {
