@@ -63,7 +63,8 @@
     };
     const start = d(a), end = d(b);
     if (a < 19000101 || b <= a || Number.isNaN(start) || Number.isNaN(end)) return fallback;
-    return { custom: { inclusiveStart: a, exclusiveEnd: b }, url: `${start},${end - 864e5}`, label: 'Custom', days: null, noPrev: true };
+    const endInc = new Date(Math.floor(b / 1e4), Math.floor(b / 100) % 100 - 1, (b % 100) - 1).getTime();
+    return { custom: { inclusiveStart: a, exclusiveEnd: b }, url: `${start},${endInc}`, label: 'Custom', days: null, noPrev: true };
   };
   const METRICS = {
     EXTERNAL_VIEWS: { key: 'views', label: 'Views' },
@@ -95,9 +96,10 @@
     SHARINGS: { key: 'count', label: 'Shares' },
     AVERAGE_WATCH_PERCENTAGE: { key: 'pct', label: 'Average percentage viewed' },
   };
-  const metricDef = (name) => METRICS[name] || { key: 'count', label: name.toLowerCase().replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) };
+  const metricDef = (name) => (Object.hasOwn(METRICS, name) ? METRICS[name] : null) || { key: 'count', label: String(name || '').toLowerCase().replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) };
+  const toNum = (v) => { if (v == null || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
 
-  const cookie = (n) => (document.cookie.split('; ').find((c) => c.startsWith(n + '=')) || '').slice(n.length + 1);
+  const cookie = (n) => (document.cookie.split(/;\s*/).find((c) => c.startsWith(n + '=')) || '').slice(n.length + 1);
   const sha1 = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(s)))]
     .map((b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -114,24 +116,38 @@
     const parts = [await hash('SAPISIDHASH', main)];
     if (s1) parts.push(await hash('SAPISID1PHASH', s1));
     if (s3) parts.push(await hash('SAPISID3PHASH', s3));
+    const authUser = window.ytcfg?.get?.('SESSION_INDEX');
     const h = {
       'Content-Type': 'application/json',
       Authorization: parts.join(' '),
       'X-Origin': ORIGIN,
-      'X-Goog-AuthUser': String(window.ytcfg.get('SESSION_INDEX') || 0),
+      'X-Goog-AuthUser': String(authUser != null && authUser !== '' ? authUser : 0),
     };
-    const page = window.ytcfg.get('DELEGATED_SESSION_ID');
-    if (page) h['X-Goog-PageId'] = page;
+    const page = window.ytcfg?.get?.('DELEGATED_SESSION_ID');
+    if (page) h['X-Goog-PageId'] = String(page);
+    const cName = window.ytcfg?.get?.('INNERTUBE_CLIENT_NAME');
+    if (cName != null && cName !== '') h['X-Youtube-Client-Name'] = String(cName);
+    const cVer = window.ytcfg?.get?.('INNERTUBE_CLIENT_VERSION');
+    if (cVer) h['X-Youtube-Client-Version'] = String(cVer);
     return h;
   }
 
-  // Errors carry `status` (the HTTP code, or 0 for a timeout) so callers can tell 401/403/429 from 400/5xx.
+  // Errors carry `status` (the HTTP code, or 0 for a timeout/parse error) so callers can tell 401/403/429 from 400/5xx.
   const TIMEOUT_MS = 15000;
-  async function post(path, body) {
+  async function post(path, body, signal) {
     const ctx = window.ytcfg?.get?.('INNERTUBE_CONTEXT');
     if (!ctx) throw new Error('no innertube context');
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
+    let timedOut = false;
+    const onExtAbort = () => abort.abort(signal.reason);
+    if (signal?.aborted) {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      err.aborted = true;
+      throw err;
+    }
+    signal?.addEventListener?.('abort', onExtAbort, { once: true });
+    const timer = setTimeout(() => { timedOut = true; abort.abort(); }, TIMEOUT_MS);
     try {
       const r = await fetch('/youtubei/v1/' + path + '?alt=json', {
         method: 'POST', credentials: 'include', headers: await headers(),
@@ -142,22 +158,41 @@
         err.status = r.status;
         throw err;
       }
-      return await r.json(); // awaited here so the timeout also covers a stalled body
+      const text = await r.text();
+      try {
+        return JSON.parse(text.replace(/^\)\]\}'\s*\n/, ''));
+      } catch {
+        const err = new Error(path + ' invalid json');
+        err.status = 0;
+        throw err;
+      }
     } catch (e) {
-      if (!abort.signal.aborted) throw e;
+      if (signal?.aborted) {
+        const err = new Error('aborted');
+        err.name = 'AbortError';
+        err.aborted = true;
+        throw err;
+      }
+      if (!timedOut) throw e;
       const err = new Error(path + ' timed out');
       err.status = 0;
       err.timeout = true;
       throw err;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onExtAbort);
     }
   }
 
-  const currency = () => window.ytcfg?.get?.('USER_SETTINGS')?.cmsSettings?.currency
-    || window.ytcfg?.get?.('USER_SETTINGS')?.currency
-    || window.ytcfg?.get?.('CURRENCY')
-    || 'USD';
+  const currency = () => {
+    const raw = window.ytcfg?.get?.('USER_SETTINGS')?.cmsSettings?.currency
+      || window.ytcfg?.get?.('USER_SETTINGS')?.currency
+      || window.ytcfg?.get?.('CURRENCY')
+      || 'USD';
+    const code = String(raw || 'USD').toUpperCase();
+    if (!/^[A-Z]{3}$/.test(code)) return 'USD';
+    try { new Intl.NumberFormat('en-US', { style: 'currency', currency: code }); return code; } catch { return 'USD'; }
+  };
   const timePeriod = (periodKey, table = PERIODS) => {
     const p = periodOf(periodKey, table);
     return p.custom ? { dateIdRange: p.custom } : { timePeriodType: 'ANALYTICS_TIME_PERIOD_TYPE_' + p.type };
@@ -170,49 +205,64 @@
   const kmTabs = (c) => (cardOk(c) ? c.keyMetricCardData?.keyMetricTabs?.length || 0 : 0);
   // 400 = one bad card config sank the whole request, 5xx = server fault: asking card by card can save the rest.
   const worthRetry = (e) => e?.status === 400 || (e?.status >= 500 && e?.status <= 599);
-  // Signed out, not allowed, or rate limited: more requests cannot help and can make it worse.
-  const mustStop = (e) => e?.status === 401 || e?.status === 403 || e?.status === 429 || Boolean(e?.timeout);
+  // Signed out, not allowed, rate limited, timed out, or aborted: more requests cannot help.
+  const mustStop = (e) => e?.status === 401 || e?.status === 403 || e?.status === 429 || Boolean(e?.timeout) || Boolean(e?.aborted);
   const RETRY_AT_ONCE = 4;
 
   // One request for every card, then one retry for each card that failed, a few at a time.
   // byIndex lines up with cardConfigs and holds null where a card could not be loaded.
-  // `loose` is set instead when Studio sent a different number of cards, so places can't be trusted
-  // (`strict` retries card by card in that case). No card-by-card requests ever follow a 401, 403 or 429.
-  async function fetchCards(base, cardConfigs, { strict = false } = {}) {
+  // `explicitFailed` marks indices that explicitly returned isFailed or failed under a batch error
+  // (distinguishing real errors from cards cleanly hidden/absent on 0-view or ineligible entities).
+  async function fetchCards(base, cardConfigs, { strict = false, signal } = {}) {
     const n = cardConfigs.length;
     let byIndex = null, err = null;
     try {
-      const cards = (await post('yta_web/get_cards', { ...base, cardConfigs })).cards || [];
+      const res = await post('yta_web/get_cards', { ...base, cardConfigs }, signal);
+      const cards = Array.isArray(res?.cards) ? res.cards : null;
+      if (!cards || (n > 0 && cards.length === 0)) {
+        err = new Error('no cards');
+        return { byIndex: null, loose: null, failed: [], explicitFailed: [], err, stopped: false };
+      }
       if (cards.length === n) byIndex = cards.slice();
-      else if (!strict) return { byIndex: null, loose: cards, failed: [], err: null, stopped: false };
+      else if (!strict) return { byIndex: null, loose: cards, failed: [], explicitFailed: [], err: null, stopped: false };
     } catch (e) {
       err = e;
-      if (!worthRetry(e) || n <= 1) return { byIndex: null, loose: null, failed: [], err, stopped: mustStop(e) };
+      if (!worthRetry(e) || n <= 1) return { byIndex: null, loose: null, failed: [], explicitFailed: [], err, stopped: mustStop(e) };
     }
     if (!byIndex) byIndex = cardConfigs.map(() => null);
-    const failedIdx = [], todo = [];
+    const failedIdx = [], explicitSet = new Set(), todo = [];
     byIndex.forEach((c, i) => {
       if (cardOk(c)) return;
       failedIdx.push(i);
-      if (err || cardConfigs[i]?.failureMode !== 'ANALYTICS_CARD_FAILURE_MODE_HIDE') todo.push(i);
+      if (c?.isFailed || err) explicitSet.add(i);
+      const hide = cardConfigs[i]?.failureMode === 'ANALYTICS_CARD_FAILURE_MODE_HIDE';
+      if (!hide || !err) todo.push(i);
     });
-    let next = 0, stopped = false;
+    let next = 0, stopped = false, stopErr = null, successes = 0, consecutiveFails = 0;
     const worker = async () => {
       while (!stopped && next < todo.length) {
         const i = todo[next++];
         try {
-          const c = (await post('yta_web/get_cards', { ...base, cardConfigs: [cardConfigs[i]] })).cards?.[0];
-          byIndex[i] = cardOk(c) ? c : null;
+          const c = (await post('yta_web/get_cards', { ...base, cardConfigs: [cardConfigs[i]] }, signal)).cards?.[0];
+          if (cardOk(c)) { byIndex[i] = c; successes++; consecutiveFails = 0; }
+          else {
+            byIndex[i] = null;
+            if (c?.isFailed) explicitSet.add(i);
+            consecutiveFails++;
+          }
         } catch (e) {
           byIndex[i] = null;
-          if (mustStop(e)) stopped = true;
+          explicitSet.add(i);
+          consecutiveFails++;
+          if (mustStop(e)) { stopped = true; stopErr = e; }
+          else if (err && successes === 0 && consecutiveFails >= 3) stopped = true;
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(RETRY_AT_ONCE, todo.length) }, worker));
-    // Also clears failed cards that were never retried because the retries had to stop or were HIDE-mode.
     for (const i of failedIdx) if (!cardOk(byIndex[i])) byIndex[i] = null;
-    return { byIndex, loose: null, failed: failedIdx.filter((i) => !byIndex[i]), err, stopped };
+    const failed = failedIdx.filter((i) => !byIndex[i]);
+    return { byIndex, loose: null, failed, explicitFailed: failed.filter((i) => explicitSet.has(i)), err: stopErr || err, stopped };
   }
   const withoutEarnings = (cfg) => ({
     ...cfg,
@@ -222,28 +272,25 @@
     },
   });
 
-  async function getScreen(channelId, periodKey, tab = 'OVERVIEW') {
+  async function getScreen(channelId, periodKey, tab = 'OVERVIEW', signal) {
     const { cardConfigs, tab: tabLayout, slots } = window.OGSpecs.forTab(tab, channelId);
     const base = { screenConfig: screenConfig({ channelId }, timePeriod(periodKey)), fetchingType: 'FETCHING_TYPE_FOREGROUND' };
-    const got = await fetchCards(base, cardConfigs);
+    const got = await fetchCards(base, cardConfigs, { signal });
     const err = got.err;
-    // Nothing came back and nothing was retried: only Overview's key metrics get one more try below.
-    if (err && !got.byIndex && !(tab === 'OVERVIEW' && worthRetry(err))) throw err;
+    if (err && (!got.byIndex || mustStop(err)) && !(tab === 'OVERVIEW' && worthRetry(err))) throw err;
     const byIndex = got.byIndex;
-    // Failed cards are null in byIndex, so a tab can say "Couldn't load" and not "Nothing to show".
     let cards = byIndex ? byIndex.filter(Boolean) : (got.loose || []);
     if (tab === 'OVERVIEW' && !got.stopped) {
-      // Roles that can't see revenue get no key metrics at all while earnings are asked for.
       const kmIdx = cardConfigs.findIndex((c) => c.keyMetricCardConfig);
       const kmCard = kmIdx >= 0 ? (byIndex ? byIndex[kmIdx] : firstCard(cards, 'KEY_METRIC_CARD')) : null;
       if (kmIdx >= 0 && !kmTabs(kmCard)) {
         try {
-          const retry = (await post('yta_web/get_cards', { ...base, cardConfigs: [withoutEarnings(cardConfigs[kmIdx])] })).cards?.[0] || null;
+          const retry = (await post('yta_web/get_cards', { ...base, cardConfigs: [withoutEarnings(cardConfigs[kmIdx])] }, signal)).cards?.[0] || null;
           if (kmTabs(retry)) {
             if (byIndex) byIndex[kmIdx] = retry;
             cards = byIndex ? byIndex.filter(Boolean) : [retry, ...cards.filter((c) => !c.keyMetricCardData)];
           }
-        } catch { /* leave as is */ }
+        } catch (e) { if (mustStop(e)) throw e; }
       }
     }
     if (!cards.length && (err || got.failed.length)) throw err || new Error('all cards failed');
@@ -262,59 +309,60 @@
     fetchingType: 'FETCHING_TYPE_FOREGROUND',
   });
   // true = has earned, false = Studio cleanly says nothing earned, null = the card failed so we can't tell.
-  async function hasEarned(entity, period) {
-    const card = (await post('yta_web/get_cards', earningsCard(entity, period))).cards?.[0];
+  async function hasEarned(entity, period, signal) {
+    const card = (await post('yta_web/get_cards', earningsCard(entity, period), signal)).cards?.[0];
     if (!cardOk(card)) return null;
     if (!kmTabs(card)) return false;
-    return (metricsOf(card).find((m) => m.key === 'revenue')?.total || 0) > 0;
+    const rev = metricsOf(card).find((m) => m.key === 'revenue')?.total;
+    return rev != null && rev !== 0;
   }
   const RECHECK_MS = 60000;
 
   // Revenue shows on monetized channels, and on channels that lost monetization after earning.
-  // true / false, or null if the check failed. A failed check is never remembered as "never earned":
-  // it is kept for a minute (to avoid request storms) and then asked again.
+  // true / false, or null if the check failed. Failed checks re-check after 1m; false re-checks after 5m.
   const monCache = Object.create(null);
-  function revenueStatus(channelId) {
+  function revenueStatus(channelId, signal) {
     const hit = monCache[channelId];
     if (hit && (!hit.until || Date.now() < hit.until)) return hit.p;
     const entry = { until: 0 };
     entry.p = (async () => {
       let has = null;
       try {
-        const d = await post('creator/get_creator_channels', { channelIds: [channelId], mask: { channelId: true, monetizationStatus: true } });
+        const d = await post('creator/get_creator_channels', { channelIds: [channelId], mask: { channelId: true, monetizationStatus: true } }, signal);
         if (d.channels?.[0]?.monetizationStatus === 'CHANNEL_MONETIZATION_STATUS_ACTIVE') return true;
-        has = await hasEarned({ channelId }, 'LIFETIME');
+        has = await hasEarned({ channelId }, 'LIFETIME', signal);
       } catch (e) {
+        if (e?.aborted) { delete monCache[channelId]; throw e; }
         console.warn('[OG Studio]', e);
       }
-      if (has === null) entry.until = Date.now() + RECHECK_MS;
+      if (has !== true) entry.until = Date.now() + (has === null ? RECHECK_MS : 5 * RECHECK_MS);
       return has;
     })();
     monCache[channelId] = entry;
     return entry.p;
   }
-  const isMonetized = async (channelId) => (await revenueStatus(channelId)) === true;
+  const isMonetized = async (channelId, signal) => (await revenueStatus(channelId, signal)) === true;
 
-  // The same question for one video: true if its channel earns or the video itself has earned,
-  // false if it cleanly has not, null if the check failed (asked again after a minute).
+  // The same question for one video, keyed by channel+video so stale channel ids cannot poison cache.
   const videoMonCache = Object.create(null);
-  function videoRevenueStatus(videoId, channelId) {
-    const hit = videoMonCache[videoId];
+  function videoRevenueStatus(videoId, channelId, signal) {
+    const ck = `${channelId || ''}:${videoId}`;
+    const hit = videoMonCache[ck];
     if (hit && (!hit.until || Date.now() < hit.until)) return hit.p;
     const entry = { until: 0 };
     entry.p = (async () => {
       let has = null;
       try {
-        if (channelId && (await revenueStatus(channelId)) === true) return true;
-        has = await hasEarned({ videoId }, 'SINCE_PUBLISH');
+        if (channelId && (await revenueStatus(channelId, signal)) === true) return true;
+        has = await hasEarned({ videoId }, 'SINCE_PUBLISH', signal);
       } catch (e) {
+        if (e?.aborted) { delete videoMonCache[ck]; throw e; }
         console.warn('[OG Studio]', e);
       }
-      // A video can start earning later, so "no" is asked again too, only less often.
       if (has !== true) entry.until = Date.now() + (has === null ? RECHECK_MS : 5 * RECHECK_MS);
       return has;
     })();
-    videoMonCache[videoId] = entry;
+    videoMonCache[ck] = entry;
     return entry.p;
   }
 
@@ -331,8 +379,11 @@
     ANALYSIS_DRIVER_CARD: 'analysisDriverCardData',
     METRICS_ANALYSES_CARD: 'metricsAnalysesCardData',
   };
-  const firstCard = (cards, type) => cards.find((c) => c?.loggingConfig?.cardType === 'ANALYTICS_CARD_CONFIG_TYPE_' + type)
-    || (CARD_DATA_KEY[type] ? cards.find((c) => c && c[CARD_DATA_KEY[type]]) : undefined);
+  const firstCard = (cards, type) => {
+    const match = (c) => c && (c.loggingConfig?.cardType === 'ANALYTICS_CARD_CONFIG_TYPE_' + type
+      || (CARD_DATA_KEY[type] ? Boolean(c[CARD_DATA_KEY[type]]) : false));
+    return cards.find((c) => match(c) && !c.isHidden && !c.isFailed) || cards.find(match);
+  };
   const videoMap = (card) => {
     const m = {};
     for (const v of card?.sideEntities?.videos || []) {
@@ -352,20 +403,26 @@
   function metricsOf(card) {
     const tabs = card?.keyMetricCardData?.keyMetricTabs;
     if (!tabs?.length) throw new Error('no key metrics');
-    return tabs.map((t) => {
+    return tabs.filter(Boolean).map((t) => {
       const p = t.primaryContent;
+      const metric = t.metricTabConfig?.metric || '';
       const r = p?.typicalPerformanceTotal?.typicalRange;
+      const totalRaw = toNum(p?.total);
+      const anomalies = (p?.anomalies || []).filter(Boolean);
+      const missingDates = anomalies.filter((a) => /TEMP/.test(a.permanence || '') && /DATA_MI/.test(a.impact || '')).map((a) => toNum(a.startDate)).filter((x) => x != null);
+      const firstX = toNum(p?.mainSeries?.datums?.[0]?.x) || 0;
       return {
-        ...metricDef(t.metricTabConfig?.metric || ''),
-        total: typeof p?.total === 'number' && !(t.metricTabConfig?.metric === 'POST_SUBSCRIBERS_NET_CHANGE' && !p.total) ? p.total : null,
-        previous: typeof p?.previousTotal === 'number' ? p.previousTotal : null,
-        typical: r ? { low: r.lowerBound, high: r.upperBound } : null,
-        series: (p?.mainSeries?.datums || []).map((d) => ({ x: d.x, y: d.y })),
+        ...metricDef(metric),
+        metric,
+        total: totalRaw !== null && !(metric === 'POST_SUBSCRIBERS_NET_CHANGE' && !totalRaw) ? totalRaw : null,
+        previous: toNum(p?.previousTotal),
+        typical: r ? { low: toNum(r.lowerBound), high: toNum(r.upperBound) } : null,
+        series: (p?.mainSeries?.datums || []).filter((d) => d && toNum(d.x) != null).map((d) => ({ x: toNum(d.x), y: toNum(d.y) ?? 0 })),
         monthly: null,
-        clock: (p?.anomalies || []).some((a) => /TEMP/.test(a.permanence || '')),
-        warn: (p?.anomalies || []).find((a) => /PERMANENT/.test(a.permanence || '') && /INFORMATION/.test(a.impact || '') && a.endDate > (p?.mainSeries?.datums?.[0]?.x || 0)) ? true : false,
+        clock: anomalies.some((a) => /TEMP/.test(a.permanence || '')),
+        warn: anomalies.some((a) => /PERMANENT/.test(a.permanence || '') && /INFORMATION/.test(a.impact || '') && (toNum(a.endDate) || 0) > firstX),
         // Days YouTube hasn't finished counting: the old chart stops the line and shades them grey.
-        missingFrom: (p?.anomalies || []).find((a) => /TEMP/.test(a.permanence || '') && /DATA_MI/.test(a.impact || ''))?.startDate ?? null,
+        missingFrom: missingDates.length ? Math.min(...missingDates) : null,
       };
     });
   }
@@ -373,14 +430,14 @@
 
   function readTop(cards) {
     const card = firstCard(cards, 'TABLE_CARD');
-    if (!card || card.isHidden) return [];
+    if (!card || card.isHidden || card.isFailed) return [];
     const t = card?.tableCardData?.mainTableData;
     if (!t) return [];
     const ids = colValues(t.dimensionColumns?.[0]);
     const col = (type) => colValues(t.metricColumns?.find((c) => c.metric?.type === type));
     const avg = col('AVERAGE_WATCH_TIME'), pct = col('AVERAGE_WATCH_PERCENTAGE'), views = col('EXTERNAL_VIEWS');
     const vids = videoMap(card);
-    return ids.map((id, i) => ({ ...(vids[id] || { id, title: '' }), avgMs: avg[i] ?? null, avgPct: pct[i] ?? null, views: views[i] ?? null }));
+    return ids.map((id, i) => ({ ...(vids[id] || { id, title: '' }), avgMs: toNum(avg[i]), avgPct: toNum(pct[i]), views: toNum(views[i]) }));
   }
 
   // The 48 hour chart is always there; the 60 minute one when Studio sends it.
@@ -391,27 +448,26 @@
     const d = card.latestActivityCardData;
     const datas = (d?.datas || []).filter(Boolean);
     const named = (re) => datas.find((x) => { try { return re.test(JSON.stringify(x.timePeriod ?? '')); } catch { return false; } });
-    const d48 = named(/48_HOURS/) || datas[0];
-    if (!d48) return null;
-    const d60 = named(/60_MINUTES/) || (datas[1] !== d48 ? datas[1] : null) || null;
+    const d48 = named(/48_HOURS/) || datas.find((x) => { try { return !/60_MINUTES/.test(JSON.stringify(x.timePeriod ?? '')); } catch { return true; } });
+    const d60 = named(/60_MINUTES/) || (d48 && named(/48_HOURS/) && datas[1] && datas[1] !== d48 ? datas[1] : null);
+    if (!d48 && !d60) return null;
     const vids = videoMap(card);
-    const series = (data) => colValues(data?.mainChartData?.metricColumns?.[0]);
-    const sum = (list) => list.reduce((a, b) => a + (Number(b) || 0), 0);
+    const series = (data) => colValues(data?.mainChartData?.metricColumns?.[0]).map((v) => toNum(v) ?? 0);
+    const sum = (list) => list.reduce((a, b) => a + b, 0);
     const top = (data) => {
       const ids = colValues(data?.topEntitiesData?.dimensionColumns?.[0]);
       const counts = colValues(data?.topEntitiesData?.metricColumns?.[0]);
-      return ids.map((id, i) => ({ ...(vids[id] || { id, title: '' }), views: counts[i] ?? null }));
+      return ids.map((id, i) => ({ ...(vids[id] || { id, title: '' }), views: toNum(counts[i]) }));
     };
     const kindOf = (data) => data?.topEntitiesData?.dimensionColumns?.[0]?.dimension?.type || null;
-    const hours = series(d48), top48 = top(d48);
-    const hours60 = d60 ? series(d60) : [];
-    const top60 = d60 ? top(d60) : [];
-    // Studio names the kind. If it ever stops: rows that match no video are traffic sources.
+    const hours = d48 ? series(d48) : [], top48 = d48 ? top(d48) : [];
+    const hours60 = d60 ? series(d60) : [], top60 = d60 ? top(d60) : [];
+    // Studio names the kind. If it ever stops: any row matching a video means top videos (handles deleted/private videos).
     const rows = top48.length ? top48 : top60;
-    const guess = rows.length ? (rows.every((r) => vids[r.id]) ? 'VIDEO' : 'TRAFFIC_SOURCE_TYPE') : null;
+    const guess = rows.length ? (rows.some((r) => vids[r.id]) ? 'VIDEO' : 'TRAFFIC_SOURCE_TYPE') : null;
     return {
-      subs: colValues(d?.lifetimeSubsData?.metricColumns?.[0])[0] ?? null,
-      hours, views48: sum(hours), top: top48,
+      subs: toNum(colValues(d?.lifetimeSubsData?.metricColumns?.[0])[0]),
+      hours, views48: d48 ? sum(hours) : null, top: top48,
       hours60, views60: d60 ? sum(hours60) : null, top60,
       topKind: kindOf(d48) || kindOf(d60) || guess,
     };
@@ -419,28 +475,28 @@
 
   function readLatest(cards) {
     const card = firstCard(cards, 'ENTITY_SNAPSHOT_CARD');
-    if (!card || card.isHidden) return null;
+    if (!card || card.isHidden || card.isFailed) return null;
     const d = card?.entitySnapshotCardData;
     const id = d?.video?.externalVideoId;
     if (!id) return null;
-    const rank = d.ranking?.entities || [];
+    const rank = (d.ranking?.entities || []).filter(Boolean);
     return {
       ...(videoMap(card)[id] || { id, title: '' }),
       rank: rank.find((e) => e.entity?.videoId === id)?.rank ?? null, rankOf: rank.length,
-      rows: (d.metricsTable?.metricRows || []).map((r) => ({ type: r.metric?.type, value: r.value?.double ?? r.value?.integer ?? (r.value?.int64 != null ? Number(r.value.int64) : null), trend: r.trend })),
+      rows: (d.metricsTable?.metricRows || []).filter(Boolean).map((r) => ({ type: r.metric?.type, value: toNum(r.value?.double ?? r.value?.integer ?? r.value?.int64), trend: r.trend })),
     };
   }
 
   function readDriver(cards) {
     const card = firstCard(cards, 'ANALYSIS_DRIVER_CARD');
     const c = card?.driverContainer;
-    if (!c?.title || card.isHidden) return null;
+    if (!c?.title || card.isHidden || card.isFailed) return null;
     const m = card.analysisDriverCardData?.metricTypicalPerformanceCardData;
     const r = m?.stats?.typicalRange;
     return {
       title: c.title, subtitle: c.subtitle || '',
-      rows: (c.rows || []).map((x) => ({ text: (x.paragraphs || []).join(' '), link: x.buttonLabel || '', url: x.externalUrl || '' })),
-      metric: m && r ? { title: m.title, subtitle: m.subtitle, value: m.value, low: r.lowerBound, high: r.upperBound, typical: m.stats.typicalValue } : null,
+      rows: (c.rows || []).filter(Boolean).map((x) => ({ text: (x.paragraphs || []).join(' '), link: x.buttonLabel || '', url: x.externalUrl || '' })),
+      metric: m && r ? { title: m.title, subtitle: m.subtitle, value: toNum(m.value), low: toNum(r.lowerBound), high: toNum(r.upperBound), typical: toNum(m.stats.typicalValue) } : null,
     };
   }
 
@@ -450,37 +506,46 @@
   }
 
   function readAnalyses(card) {
-    const list = card?.metricsAnalysesCardData?.metricAnalyses;
-    if (!list?.length) return null;
+    if (!card || card.isHidden || card.isFailed) return null;
+    const list = (card.metricsAnalysesCardData?.metricAnalyses || []).filter(Boolean);
+    if (!list.length) return null;
     return {
       title: card.driverContainer?.title || '',
       items: list.map((a) => ({
         title: a.title, insight: a.insight || '', subs: a.subInsights || [],
-        data: (a.metricDriver?.metricDriverCard?.metricData || []).map((d) => ({ type: d.type, title: d.title, value: d.currentValue, low: d.stats?.typicalRange?.lowerBound, high: d.stats?.typicalRange?.upperBound, typical: d.stats?.typicalValue })),
+        data: (a.metricDriver?.metricDriverCard?.metricData || []).filter(Boolean).map((d) => ({ type: d.type, title: d.title, value: toNum(d.currentValue), low: toNum(d.stats?.typicalRange?.lowerBound), high: toNum(d.stats?.typicalRange?.upperBound), typical: toNum(d.stats?.typicalValue) })),
       })),
     };
   }
 
-  async function getOverview(channelId, periodKey) {
-    const [raw, monetized] = await Promise.all([getScreen(channelId, periodKey), isMonetized(channelId)]);
+  async function getOverview(channelId, periodKey, opts = {}) {
+    const signal = opts.signal;
+    const [raw, rev] = await Promise.all([getScreen(channelId, periodKey, 'OVERVIEW', signal), revenueStatus(channelId, signal).catch((e) => { if (e?.aborted) throw e; return null; })]);
     let cards = raw.cards;
     if (!Array.isArray(cards)) throw new Error('no cards');
-    // Past-month reports use the second half of the response or include analyses / secondaryMetricData.
     const km0 = firstCard(cards, 'KEY_METRIC_CARD');
+    // Only treat as monthly report when Studio explicitly marks ANALYSIS_TYPE_MONTH or attaches secondaryMetricData.
     const month = Boolean(
       raw.layout?.desktopLayout?.defaultDesktopState?.selectedAnalysis === 'ANALYSIS_TYPE_MONTH'
-      || firstCard(cards, 'METRICS_ANALYSES_CARD')
       || km0?.keyMetricCardData?.secondaryMetricData,
     );
     if (month) { const i = cards.findIndex((c) => c.analysisVariant && c.personalizedHeaderCardData?.hint); if (i > 0) cards = cards.slice(i); }
     const h = firstCard(cards, 'PERSONALIZED_HEADER_CARD')?.personalizedHeaderCardData;
     const part = (fn) => { try { return fn(cards); } catch (e) { console.warn('[OG Studio]', e); return null; } };
     const km = firstCard(cards, 'KEY_METRIC_CARD');
-    const metrics = readMetrics(cards).filter((m) => m.total !== null && (monetized || m.key !== 'revenue')); // required: failing here falls back to normal Studio
+    const allMetrics = readMetrics(cards).filter((m) => m.total !== null);
+    const hasRev = allMetrics.some((m) => m.key === 'revenue' && m.total !== 0);
+    const monetized = rev === null ? hasRev : rev === true;
+    const metrics = allMetrics.filter((m) => monetized || m.key !== 'revenue');
     if (!metrics.length) throw new Error('no key metrics');
-    if (month && km?.keyMetricCardData?.secondaryMetricData) {
-      const daily = metricsOf(km.keyMetricCardData.secondaryMetricData.keyMetricTabs ? { keyMetricCardData: km.keyMetricCardData.secondaryMetricData } : km);
-      metrics.forEach((m) => { const d = daily.find((x) => x.label === m.label); if (d) { m.monthly = m.series; m.series = d.series; } });
+    if (month && km?.keyMetricCardData?.secondaryMetricData?.keyMetricTabs?.length) {
+      part(() => {
+        const daily = metricsOf({ keyMetricCardData: km.keyMetricCardData.secondaryMetricData });
+        metrics.forEach((m) => {
+          const d = daily.find((x) => (m.metric && x.metric === m.metric) || x.label === m.label);
+          if (d) { m.monthly = m.series; m.series = d.series; }
+        });
+      });
     }
     return {
       monetized, title: h?.title || '', subtitle: h?.subtitle || '', hint: h?.hint || '', metrics, uploads: part(() => readUploads(km)) || [],
@@ -519,8 +584,8 @@
   function metricIn(node, type, depth = 0) {
     if (!node || typeof node !== 'object' || depth > 6) return null;
     if (!Array.isArray(node) && (node.metric === type || node.metric?.type === type)) {
-      const v = colValues(node)[0] ?? node.value ?? node.total;
-      if (typeof v === 'number') return v;
+      const v = toNum(colValues(node)[0] ?? node.value ?? node.total);
+      if (v !== null) return v;
     }
     for (const child of Object.values(node)) {
       const v = metricIn(child, type, depth + 1);
@@ -528,71 +593,78 @@
     }
     return null;
   }
+  function vtrValues(card) {
+    const o = card?.stackedBarCardData?.overviewCardData;
+    if (Array.isArray(o?.values)) return o.values;
+    const col = o?.cardData?.metricColumns?.[0];
+    if (!col) return colValues(o);
+    const undef = new Set(col.undefinedValueIndices || []);
+    return colValues(col).filter((_, i) => !undef.has(i));
+  }
   // No response says "this is a Short": Shorts show by their feed numbers.
   function looksShort(cardsById) {
-    const bar = cardsById.shortsEng?.stackedBarCardData?.overviewCardData;
-    const stayed = Array.isArray(bar?.values) ? bar.values : colValues(bar);
+    const stayed = vtrValues(cardsById.shortsEng);
     if (stayed.some((v) => Number(v) > 0)) return true;
     if (metricIn(cardsById.ret?.audienceRetentionCardData?.sumData, 'SHORTS_FEED_IMPRESSIONS_VTR') > 0) return true;
-    // A long video linked from a Short also gets a little "Shorts feed" traffic. So traffic only decides
-    // on a tab that has neither card above, and only when the Shorts feed is the biggest source.
     if (cardsById.shortsEng || cardsById.ret) return false;
-    return tableRows(tableOf(cardsById.traffic))[0]?.dim === 'SHORTS';
+    const top = tableRows(tableOf(cardsById.traffic))[0];
+    return top?.dim === 'SHORTS' && Number(top?.values?.[0]) > 50;
   }
 
   // One tab of Video Analytics. cardsById maps each slot id in OGSpecs.forVideo to its card, or null when
-  // it is missing or failed (failedById marks those, so the page can say "Couldn't load").
+  // it is missing or failed (failedById marks explicitly failed cards, never cleanly hidden/absent ones).
   async function getVideoTab(videoId, periodKey, tabName, opts = {}) {
     const tabId = Object.hasOwn(VIDEO_TAB_IDS, tabName) ? VIDEO_TAB_IDS[tabName] : null;
     if (!tabId) throw new Error('unknown video tab ' + tabName);
     if (!videoId) throw new Error('no video');
+    const signal = opts.signal;
     const knownShort = Object.hasOwn(shortCache, videoId) ? shortCache[videoId] : null;
     const asShort = Boolean(opts.isShort ?? knownShort ?? false);
     const { cardConfigs, slots } = window.OGSpecs.forVideo(tabId, { isShort: asShort });
     const base = { screenConfig: screenConfig({ videoId }, timePeriod(periodKey, VPERIODS)), fetchingType: 'FETCHING_TYPE_FOREGROUND' };
     const [got, rev] = await Promise.all([
-      fetchCards(base, cardConfigs, { strict: true }),
-      Promise.resolve().then(() => videoRevenueStatus(videoId, opts.channelId)).catch(() => null), // never fatal
+      fetchCards(base, cardConfigs, { strict: true, signal }),
+      Promise.resolve().then(() => videoRevenueStatus(videoId, opts.channelId, signal)).catch((e) => { if (e?.aborted) throw e; return null; }),
     ]);
     if (!got.byIndex) throw got.err || new Error('no cards');
     const byIndex = got.byIndex;
     const all = [...slots.top, ...slots.left, ...slots.right];
     const kmIdx = all.find((x) => x.id === 'km')?.idx ?? -1;
     // Roles that can't see revenue get no key metrics at all while earnings are asked for.
-    if (kmIdx >= 0 && !kmTabs(byIndex[kmIdx]) && !got.stopped) {
+    if (tabId !== 'REVENUE' && kmIdx >= 0 && !kmTabs(byIndex[kmIdx]) && !got.stopped) {
       const cfg = cardConfigs[kmIdx], rest = withoutEarnings(cfg);
       const left = rest.keyMetricCardConfig.metricTabConfigs.length;
       if (left && left < cfg.keyMetricCardConfig.metricTabConfigs.length) {
         try {
-          const retry = (await post('yta_web/get_cards', { ...base, cardConfigs: [rest] })).cards?.[0];
+          const retry = (await post('yta_web/get_cards', { ...base, cardConfigs: [rest] }, signal)).cards?.[0];
           if (kmTabs(retry)) byIndex[kmIdx] = retry;
-        } catch { /* leave as is */ }
+        } catch (e) { if (mustStop(e)) throw e; }
       }
     }
+    const explicitSet = new Set(got.explicitFailed || []);
     const cardsById = {}, failedById = {};
     for (const x of all) {
       const c = byIndex[x.idx];
       cardsById[x.id] = cardOk(c) ? c : null;
-      if (!cardOk(c)) failedById[x.id] = true;
+      if (!cardOk(c) && explicitSet.has(x.idx)) failedById[x.id] = true;
     }
 
     const isShort = (opts.isShort != null || knownShort !== null) ? asShort : looksShort(cardsById);
     if (!isShort) delete failedById.shortsEng;
-    if (cardsById.shortsEng || cardsById.ret) shortCache[videoId] = isShort;
-    else if (isShort) shortCache[videoId] = true;
+    // Only cache positive Short detections so 0-view or short-period Shorts are never locked as long-form.
+    if (isShort) shortCache[videoId] = true;
     // Just found out it is a Short and the caller left the choice to us: load the Shorts version of the tab.
     if (isShort && !asShort && opts.isShort == null && knownShort === null) return getVideoTab(videoId, periodKey, tabName, { ...opts, isShort: true });
 
     const kmCard = cardsById.km || null;
     let metrics = [];
     try { metrics = metricsOf(kmCard).filter((m) => m.total !== null); } catch { /* checked below */ }
-    // Earnings in the answer itself prove the video earns, even when the status check could not tell.
-    const earned = (kmCard?.keyMetricCardData?.keyMetricTabs || [])
-      .find((t) => t.metricTabConfig?.metric === 'TOTAL_ESTIMATED_EARNINGS')?.primaryContent?.total;
-    const monetized = rev === true || earned > 0;
+    const earned = toNum((kmCard?.keyMetricCardData?.keyMetricTabs || [])
+      .find((t) => t.metricTabConfig?.metric === 'TOTAL_ESTIMATED_EARNINGS')?.primaryContent?.total);
+    const monetized = rev === true || (earned != null && earned !== 0);
     if (!monetized) metrics = metrics.filter((m) => m.key !== 'revenue');
-    // A Revenue tab for a video that doesn't earn has nothing to show: say so and let the page move on.
-    if (!metrics.length && !(tabId === 'REVENUE' && !monetized)) {
+    // Demonetized / 0-revenue videos on Revenue tab or healthy 0-view cards should stay inside OG Studio.
+    if (!metrics.length && tabId !== 'REVENUE' && !cardOk(kmCard)) {
       const err = new Error('no key metrics');
       if (got.err) { err.cause = got.err; err.status = got.err.status; }
       throw err;
@@ -605,14 +677,19 @@
     };
   }
 
-  const TAB_IDS = { Content: 'CONTENT', Audience: 'AUDIENCE', Revenue: 'REVENUE', Trends: 'CONTENT_INSPIRATION' };
+  const TAB_IDS = Object.assign(Object.create(null), { Content: 'CONTENT', Audience: 'AUDIENCE', Revenue: 'REVENUE', Trends: 'CONTENT_INSPIRATION' });
 
   // The response lists cards in layout order: header, top, left, right, for each layout.
-  async function getTab(channelId, periodKey, name) {
-    const id = TAB_IDS[name];
-    const [raw, rev] = await Promise.all([getScreen(channelId, periodKey, id), revenueStatus(channelId)]);
+  async function getTab(channelId, periodKey, name, opts = {}) {
+    const id = Object.hasOwn(TAB_IDS, name) ? TAB_IDS[name] : null;
+    if (!id) throw new Error('unknown tab ' + name);
+    const signal = opts.signal;
+    const [raw, rev] = await Promise.all([
+      getScreen(channelId, periodKey, id, signal),
+      revenueStatus(channelId, signal).catch((e) => { if (e?.aborted) throw e; return null; }),
+    ]);
     if (!Array.isArray(raw.cards)) throw new Error('no cards');
-    const monetized = rev === null ? (name === 'Revenue' && raw.cards.some((c) => kmTabs(c) > 0)) : rev === true;
+    const monetized = rev === null ? (name === 'Revenue' ? raw.cards.some((c) => kmTabs(c) > 0) : true) : rev === true;
     if (raw.byIndex && raw.slots) {
       const failedSet = new Set(raw.failed || []);
       const slotCard = (i) => {
@@ -634,7 +711,7 @@
     }
     const tab = raw.layout?.desktopLayout?.tabs?.find((t) => t.tabId === 'ANALYTICS_TAB_ID_' + id);
     if (!tab) throw new Error('no layout');
-    // Fallback matcher when server returns a different card count: keep outer scope and ignore volatile nowSeconds.
+    // Fallback matcher when server returns a different card count: keep scope, dimension, and first metric.
     const queue = [...raw.cards];
     const cfgName = (c) => Object.keys(c || {}).find((k) => /CardConfig$/.test(k));
     const stripVolatile = (o) => {
@@ -646,9 +723,15 @@
     };
     const sameScope = (a, b) => (a?.contentAnalysisType || '') === (b?.contentAnalysisType || '')
       && (a?.monetizationType || '') === (b?.monetizationType || '');
+    const sigOf = (cfg, name) => {
+      const body = cfg?.[name];
+      const tc = body?.tableCardConfig || body;
+      return `${tc?.dimension || ''}|${tc?.metrics?.[0] || ''}`;
+    };
     const take = (cfg) => {
-      const name = cfgName(cfg), want = JSON.stringify(stripVolatile(cfg[name]));
+      const name = cfgName(cfg), want = JSON.stringify(stripVolatile(cfg[name])), sig = sigOf(cfg, name);
       let i = queue.findIndex((c) => sameScope(c?.config, cfg) && cfgName(c?.config) === name && JSON.stringify(stripVolatile(c.config[name])) === want);
+      if (i < 0 && sig !== '|') i = queue.findIndex((c) => sameScope(c?.config, cfg) && cfgName(c?.config) === name && sigOf(c?.config, name) === sig);
       if (i < 0) i = queue.findIndex((c) => sameScope(c?.config, cfg) && cfgName(c?.config) === name);
       return i < 0 ? null : queue.splice(i, 1)[0];
     };
@@ -661,7 +744,7 @@
         top: slot(c.topSectionCards), left: slot(c.leftSectionCards), right: slot(c.rightSectionCards),
       };
     });
-    return { monetized, layouts };
+    return { monetized, layouts, failed: raw.failed || [] };
   }
 
   // Generic readers for table style cards.
@@ -675,13 +758,23 @@
   const entityMaps = (card) => {
     const videos = videoMap(card), channels = {}, playlists = {}, trafficSources = {};
     for (const c of card?.sideEntities?.channels || []) {
-      const e = c.entityData; if (e?.channelId) channels[e.channelId] = { id: e.channelId, title: e.title, thumb: e.thumbnailDetails?.thumbnails?.[0]?.url || '', subs: e.metric?.subscriberCount != null ? Number(e.metric.subscriberCount) : null };
+      const e = c?.entityData;
+      if (e?.channelId) channels[e.channelId] = { id: e.channelId, title: e.title, thumb: e.thumbnailDetails?.thumbnails?.[0]?.url || '', subs: toNum(e.metric?.subscriberCount) };
     }
     for (const p of card?.sideEntities?.playlists || []) {
-      const e = p.entityData; if (e) playlists[e.playlistId || e.id] = e;
+      const e = p?.entityData;
+      const pid = e?.playlistId || e?.id;
+      if (pid) playlists[pid] = e;
     }
     for (const t of card?.sideEntities?.trafficSources || []) {
-      const e = t.entityData; if (e && (e.id || e.trafficSourceId)) trafficSources[e.id || e.trafficSourceId] = e;
+      const e = t?.entityData;
+      if (e && (e.id || e.trafficSourceId)) trafficSources[e.id || e.trafficSourceId] = e;
+      // Live YouTube shape: { id: { typeId, detail }, metadata: { title, helpText } }
+      const title = t?.metadata?.title;
+      if (title && t?.id && typeof t.id === 'object') {
+        if (t.id.detail) trafficSources[t.id.detail] = { title, helpText: t.metadata.helpText || '' };
+        if (t.id.typeId) trafficSources[t.id.typeId] = trafficSources[t.id.typeId] || { title };
+      }
     }
     return { videos, channels, playlists, trafficSources };
   };

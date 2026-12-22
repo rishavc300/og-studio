@@ -31,7 +31,7 @@
           done++;
         } catch { /* frozen flags: the feature fixes below still apply */ }
       }
-      if (done) document.documentElement.dataset.ogContent = '1';
+      if (done) markContent();
     } catch { /* leave Studio's config as it is */ }
   }
 
@@ -80,11 +80,14 @@
   const HUB_ON = 'CREATOR_FEATURE_STATUS_ENABLED';
   // A contentHub feature whose first inner thing is another object, e.g. {"meta":{...},"status":...}.
   const NESTED = /"contentHub\w*"\s*:\s*\{[^{}]*\{/;
+  const NESTED_ON = /"contentHub\w*"[\s\S]{0,400}CREATOR_FEATURE_STATUS_ENABLED/;
+  const XSSI = /^\)\]\}'\s*\n/;
+  const JSON_CT = /^(?:application|text)\/json\b|\+json\b/i;
   function markContent() {
-    document.documentElement.dataset.ogContent = '1';
+    if (document.documentElement) document.documentElement.dataset.ogContent = '1';
   }
   function strip(o, depth = 0, seen = new WeakSet()) {
-    if (!o || typeof o !== 'object' || depth > 8 || seen.has(o) ||
+    if (!o || typeof o !== 'object' || depth > 12 || seen.has(o) ||
       (typeof Node !== 'undefined' && o instanceof Node) ||
       o === window ||
       o instanceof ArrayBuffer ||
@@ -92,14 +95,27 @@
       ArrayBuffer.isView(o)) return false;
     seen.add(o);
     let hit = false;
-    const fs = o.features;
+    let fs;
+    try { fs = o.features; } catch { fs = null; }
     if (fs && typeof fs === 'object') {
       for (const k of Object.keys(fs)) {
-        const f = fs[k];
-        if (FEATURE.test(k) && f && f.status === HUB_ON) { f.status = 'CREATOR_FEATURE_STATUS_DISABLED'; markContent(); hit = true; }
+        if (!FEATURE.test(k)) continue;
+        try {
+          const f = fs[k];
+          if (f && f.status === HUB_ON) {
+            f.status = 'CREATOR_FEATURE_STATUS_DISABLED';
+            if (f.status === 'CREATOR_FEATURE_STATUS_DISABLED') { markContent(); hit = true; }
+          }
+        } catch { /* frozen or getter-only: skip without false positive */ }
       }
     }
-    for (const k in o) if (o[k] && typeof o[k] === 'object' && strip(o[k], depth + 1, seen)) hit = true;
+    let keys;
+    try { keys = Object.keys(o); } catch { keys = []; }
+    for (const k of keys) {
+      let val;
+      try { val = o[k]; } catch { continue; }
+      if (val && typeof val === 'object' && strip(val, depth + 1, seen)) hit = true;
+    }
     return hit; // true when something was switched off
   }
   // Text of a response: the same fix. Returns the text itself when nothing was on.
@@ -108,10 +124,11 @@
     ON.lastIndex = 0;
     let out = text.replace(ON, '$1CREATOR_FEATURE_STATUS_DISABLED"');
     // The pattern can't see a status that sits after a nested object. Read those as JSON instead.
-    if (out.includes(HUB_ON) && NESTED.test(out)) {
+    if (out.includes(HUB_ON) && NESTED.test(out) && NESTED_ON.test(out)) {
       try {
-        const obj = JSON.parse(out);
-        if (strip(obj)) out = JSON.stringify(obj);
+        const prefix = (XSSI.exec(out) || [''])[0];
+        const obj = JSON.parse(prefix ? out.slice(prefix.length) : out);
+        if (strip(obj)) out = prefix + JSON.stringify(obj);
       } catch { /* not JSON after all: keep what the pattern did */ }
     }
     if (out !== text) markContent();
@@ -141,12 +158,13 @@
   const realFetch = window.fetch;
   window.fetch = async function (input, init) {
     const res = await realFetch.apply(window, arguments);
+    const sig = init?.signal || (input && typeof input === 'object' ? input.signal : null);
     try {
       const url = typeof input === 'string' ? input : input?.url || String(input);
       if (!url.includes('/youtubei/v1/creator/') || !res.ok) return res;
-      // JSON only. Reading a stream (text/event-stream) would hold the page's response until it ends.
+      // Plain JSON only: reading a stream (ndjson, event-stream) would hold the page's response until it ends.
       const ct = res.headers?.get?.('content-type') || '';
-      if (!/json/i.test(ct)) return res;
+      if (!JSON_CT.test(ct.trim())) return res;
       const text = await res.clone().text();
       const fixed = fixText(text);
       if (fixed === text) return res;
@@ -158,37 +176,50 @@
       const out = new Response(fixed, { status: res.status, statusText: res.statusText, headers });
       Object.defineProperty(out, 'url', { value: res.url });
       return out;
-    } catch { return res; }
+    } catch (e) {
+      if (sig?.aborted || e?.name === 'AbortError') throw e;
+      return res;
+    }
   };
 
   try {
     const XP = XMLHttpRequest.prototype;
+    const xhrState = new WeakMap();
     const open = XP.open;
     XP.open = function (method, url) {
-      try { this.ogHub = String(url).includes('/youtubei/v1/creator/'); } catch { /* optional */ }
+      const st = { hub: false, src: undefined, out: undefined, stripped: undefined };
+      xhrState.set(this, st);
+      try { st.hub = String(url).includes('/youtubei/v1/creator/'); } catch { /* leave false */ }
       return open.apply(this, arguments);
     };
     const fix = (x, v) => {
-      if (!x.ogHub || x.readyState !== 4) return v;
+      const st = xhrState.get(x);
+      if (!st?.hub || x.readyState !== 4) return v;
+      if (x.status && (x.status < 200 || x.status >= 300)) return v;
       if (typeof v === 'string') {
         if (!v.includes(HUB_ON)) return v;
-        if (x.ogSrc === v) return x.ogOut;
+        let ct = '';
+        try { ct = x.getResponseHeader?.('content-type') || ''; } catch { ct = ''; }
+        if (ct && !JSON_CT.test(ct.trim())) return v;
+        if (st.src === v) return st.out;
         const out = fixText(v);
-        x.ogSrc = v; x.ogOut = out;
+        st.src = v; st.out = out;
         return out;
       }
       if (v && typeof v === 'object' && !(v instanceof ArrayBuffer) && !(typeof Blob !== 'undefined' && v instanceof Blob) && !(typeof Node !== 'undefined' && v instanceof Node) && !ArrayBuffer.isView(v)) {
-        if (x.ogStripped !== v) { strip(v); x.ogStripped = v; }
+        if (st.stripped !== v) { strip(v); st.stripped = v; }
       }
       return v;
     };
     for (const name of ['responseText', 'response']) {
-      const d = Object.getOwnPropertyDescriptor(XP, name);
-      if (!d || !d.get) continue;
-      Object.defineProperty(XP, name, {
-        configurable: true, enumerable: d.enumerable,
-        get() { const v = d.get.call(this); try { return fix(this, v); } catch { return v; } },
-      });
+      try {
+        const d = Object.getOwnPropertyDescriptor(XP, name);
+        if (!d || !d.get) continue;
+        Object.defineProperty(XP, name, {
+          configurable: true, enumerable: d.enumerable,
+          get() { const v = d.get.call(this); try { return fix(this, v); } catch { return v; } },
+        });
+      } catch { /* keep hooking the other property */ }
     }
   } catch { /* optional */ }
 

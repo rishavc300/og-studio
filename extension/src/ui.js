@@ -37,7 +37,9 @@
   const money = (n) => new Intl.NumberFormat('en-US', { style: 'currency', currency: window.OGData.currency() }).format(n);
   const hours = (ms) => ms / 3.6e6;
   const clock = (ms) => {
-    const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, '0');
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n < 0) return '0:00';
+    const s = Math.floor(n / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, '0');
     return h ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`;
   };
   const day = (ms, year = true) => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}) });
@@ -78,71 +80,89 @@
   const measure = (() => { let c; return (t) => { c = c || document.createElement('canvas').getContext('2d'); c.font = '12px Roboto, Noto, sans-serif'; return c.measureText(t).width; }; })();
   const longDay = (ms) => new Date(ms).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
   const monthName = (ms, y) => new Date(ms).toLocaleDateString('en-US', { month: 'short', ...(y ? { year: 'numeric' } : {}) });
-  const fitEnd = (t, w) => { if (measure(t) <= w) return t; let s = t; while (s.length > 1 && measure(s + '...') > w) s = s.slice(0, -1); return s + '...'; };
+  const fitEnd = (t, w) => { if (w <= 0) return ''; if (measure(t) <= w) return t; let s = t; while (s.length > 1 && measure(s + '...') > w) s = s.slice(0, -1); return s + '...'; };
 
   // Measured from the old chart: 16px above the plot, 4 grid rows, y labels 20px past the plot,
-  // 7 date labels with the outer two cut to fit, upload markers in a 30px band under the plot.
+  // up to 7 date labels with the outer two cut to fit, upload markers in a 30px band under the plot.
   function chart(host, m, opts = {}) {
-    host.replaceChildren();
-    // Monthly only when the metric really has monthly points; otherwise fall back to the daily series.
     const monthly = !!(opts.monthly && m?.monthly);
     const pts = (opts.monthly && m?.monthly) || m?.series;
-    if (!m || !pts || !pts.length) return;
+    if (!m || !pts || !pts.length) { host.replaceChildren(); return; }
     const W = host.clientWidth;
-    if (W < 60) return;
-    const clean = pts.map((p) => ({ x: p.x, y: Number.isFinite(p.y) ? p.y : 0 }));
-    const endPad = monthly ? 32 * 864e5 : 864e5;
-    const uploads = (opts.uploads || []).filter((t) => t >= clean[0].x && t < clean[clean.length - 1].x + endPad);
+    if (W < 60) return; // keep existing chart when hidden/collapsed
+    const clean = pts.map((p) => ({ x: Number(p.x), y: Number.isFinite(p.y) ? p.y : 0 }));
+    let last = clean.length - 1;
+    const missAt = m.missingFrom != null && Number.isFinite(Number(m.missingFrom)) ? Number(m.missingFrom) : null;
+    if (missAt != null) { const k = clean.findIndex((p) => p.x >= missAt); if (k >= 0) last = k - 1; }
+    const lastDate = new Date(clean[clean.length - 1].x);
+    const endBound = monthly
+      ? new Date(lastDate.getFullYear(), lastDate.getMonth() + 1, 1).getTime()
+      : new Date(lastDate.getFullYear(), lastDate.getMonth(), lastDate.getDate() + 1).getTime();
+    const uploads = (opts.uploads || []).filter((t) => t >= clean[0].x && t < endBound);
     const band = uploads.length ? 30 : 0;
     const L = 20, T = 16, PH = band ? 108 : 114, H = T + PH + band + 24;
-    const ys = clean.map((p) => p.y);
+    const visPts = last >= 0 ? clean.slice(0, last + 1) : clean;
+    const ys = visPts.map((p) => p.y);
     const scale = m.key === 'watch' ? hours : m.key === 'revenue' ? (v) => v / 1000 : m.key === 'time' ? (v) => v / 1000 : (v) => v;
     const unitScale = scale(1) || 1;
     const unit = 1 / unitScale;
-    const lo = Math.min(...ys, 0), hi = Math.max(...ys, unit);
-    const rawWant = scale((hi - lo) / 3);
-    const want = rawWant > 0 && Number.isFinite(rawWant) ? rawWant : 1;
-    const pow = 10 ** Math.floor(Math.log10(want));
-    const mult = [1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10].find((k) => k * pow >= want) || 10;
-    const step = (mult * pow) / unitScale;
+    const lo = Math.min(...ys, 0), hi = Math.max(...ys, 0);
+    let step;
+    if (hi <= lo) {
+      step = m.key === 'time' ? 1000 : m.key === 'revenue' ? 1000 : unit;
+    } else if (m.key === 'time') {
+      const wantSec = (hi - lo) / 3000;
+      const secStep = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600].find((k) => k >= wantSec) || Math.ceil(wantSec / 3600) * 3600;
+      step = secStep * 1000;
+    } else {
+      const rawWant = scale((hi - lo) / 3);
+      const want = rawWant > 0 && Number.isFinite(rawWant) ? rawWant : 1;
+      const pow = 10 ** Math.floor(Math.log10(want));
+      const mult = [1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10].find((k) => k * pow >= want) || 10;
+      step = (mult * pow) / unitScale;
+    }
     const min = Math.floor(lo / step) * step;
     const maxRaw = min + step * 3 >= hi ? min + step * 3 : Math.ceil(hi / step) * step;
     const max = maxRaw > min ? maxRaw : min + step;
-    const axis = (v) => (m.key === 'revenue' ? money(scale(v)) : m.key === 'pct' ? scale(v).toFixed(0) + '%' : m.key === 'time' ? clock(v) : compact(scale(v)));
-    const labels = [];
-    for (let v = min; v <= max + step / 2; v += step) labels.push(v);
+    const cleanZero = (v) => (Math.abs(v) < step * 1e-6 ? 0 : v);
+    const axis = (v) => { const c = cleanZero(v); return m.key === 'revenue' ? money(scale(c)) : m.key === 'pct' ? scale(c).toFixed(0) + '%' : m.key === 'time' ? clock(c) : compact(scale(c)); };
+    const rowCount = Math.max(1, Math.round((max - min) / step));
+    const labels = Array.from({ length: rowCount + 1 }, (_, k) => cleanZero(min + k * step));
     const lw = Math.max(...labels.map((v) => measure(axis(v))), 0);
     const PW = W - 21 - lw - 20 - L;
     if (PW <= 10) return;
+    host.replaceChildren();
     const n = clean.length - 1;
     const X = (i) => (n === 0 ? L + PW / 2 : L + (i / n) * PW), Y = (v) => T + PH - ((v - min) / (max - min)) * PH;
     const s = svg('svg', { width: W, height: H, class: 'og-svg' });
+    const hasZero = labels.some((v) => v === 0);
     labels.forEach((v, k) => {
       const y = Y(v);
-      s.append(svg('line', { x1: L, x2: L + PW, y1: y, y2: y, class: k ? 'og-grid' : 'og-base' }));
+      const isBase = hasZero ? v === 0 : k === 0;
+      s.append(svg('line', { x1: L, x2: L + PW, y1: y, y2: y, class: isBase ? 'og-base' : 'og-grid' }));
       const t = svg('text', { x: L + PW + 20, y: y + 4, class: 'og-axis' });
       t.textContent = axis(v);
       s.append(t);
     });
-    let last = n;
-    if (m.missingFrom) { const k = clean.findIndex((p) => p.x >= m.missingFrom); if (k >= 0) last = k - 1; }
     if (last < n) {
       const bx = last < 0 ? L : X(last);
-      const bw = Math.max(0, X(n) - bx);
+      const bw = last < 0 ? PW : Math.max(0, X(n) - bx);
       if (bw > 0) s.append(svg('rect', { x: bx, y: T, width: bw, height: PH, class: 'og-band' }));
     }
     if (last >= 0) {
       if (last === 0) {
         s.append(svg('circle', { cx: X(0), cy: Y(clean[0].y), r: 4, class: 'og-dot' }));
       } else {
+        const baseY = Y(Math.max(min, Math.min(max, 0)));
         const line = clean.slice(0, last + 1).map((p, i) => `${i ? 'L' : 'M'}${X(i)},${Y(p.y)}`).join('');
-        s.append(svg('path', { d: `${line}L${X(last)},${Y(min)}L${X(0)},${Y(min)}Z`, class: 'og-area' }));
+        s.append(svg('path', { d: `${line}L${X(last)},${baseY}L${X(0)},${baseY}Z`, class: 'og-area' }));
         s.append(svg('path', { d: line, class: 'og-line' }));
       }
     }
     const axisY = T + PH + band;
     if (band) s.append(svg('line', { x1: L, x2: L + PW, y1: axisY, y2: axisY, class: 'og-base' }));
-    const ticks = Math.min(7, clean.length);
+    const maxTicks = Math.max(2, Math.min(7, Math.floor(PW / 92) + 1));
+    const ticks = Math.min(maxTicks, clean.length);
     const idx = ticks === 1 ? [0] : Array.from({ length: ticks }, (_, i) => Math.floor((i * n) / (ticks - 1) + 0.5));
     idx.forEach((k, i) => {
       const edge = monthly || ticks === 1 ? false : i === 0 || i === ticks - 1;
@@ -180,12 +200,14 @@
       if (last < 0 || PW <= 0) return;
       const b = s.getBoundingClientRect();
       const i = n === 0 ? 0 : Math.max(0, Math.min(last, Math.round(((e.clientX - b.left - L) / PW) * n)));
-      dot.setAttribute('cx', X(i)); dot.setAttribute('cy', Y(clean[i].y)); dot.setAttribute('visibility', 'visible');
+      const py = Y(clean[i].y);
+      dot.setAttribute('cx', X(i)); dot.setAttribute('cy', py); dot.setAttribute('visibility', 'visible');
       guide.setAttribute('x1', X(i)); guide.setAttribute('x2', X(i)); guide.setAttribute('visibility', 'visible');
       tip.replaceChildren(el('div', 'og-tip-date', monthly ? monthName(clean[i].x, true) : longDay(clean[i].x)), el('div', 'og-tip-val', showFull[m.key](clean[i].y)));
       tip.hidden = false;
       tip.style.left = Math.max(0, Math.min(X(i) - tip.offsetWidth / 2, W - tip.offsetWidth)) + 'px';
-      tip.style.top = Math.max(-68, Y(clean[i].y) - tip.offsetHeight - 16) + 'px';
+      const above = py - tip.offsetHeight - 16;
+      tip.style.top = (above >= 0 ? above : Math.min(H - tip.offsetHeight, py + 14)) + 'px';
     });
     s.addEventListener('mouseleave', () => { tip.hidden = true; dot.setAttribute('visibility', 'hidden'); guide.setAttribute('visibility', 'hidden'); });
     host.style.height = H + 'px';
@@ -200,12 +222,12 @@
     const list = data.metrics;
     const hasMonthly = list.some((m) => m.monthly);
     let monthly = hasMonthly;
-    const deltas = list.map((m) => (m.total === null || (m.total === 0 && !m.previous) ? null : delta(m, period, opts.prevRange)));
+    const deltas = list.map((m) => (m.total === null ? null : delta(m, period, opts.prevRange)));
     const blocks = list.map((m, i) => {
       const d = deltas[i];
       const b = el('button', 'og-metric',
         el('div', 'og-metric-label', m.label, m.clock ? icon('clock', 16, 'og-clock') : null, m.warn && opts.prevRange !== undefined ? icon('warn', 16, 'og-clock') : null),
-        el('div', 'og-metric-row', el('div', 'og-metric-total', m.total === null || (m.total === 0 && !m.previous && m.key !== 'subs') ? '—' : show[m.key](m.total)), d?.dir ? icon('down', 18, 'og-trend', d.dir === 'up') : null),
+        el('div', 'og-metric-row', el('div', 'og-metric-total', m.total === null ? '—' : show[m.key](m.total)), d?.dir ? icon('down', 18, 'og-trend', d.dir === 'up') : null),
         d ? el('div', 'og-metric-delta', d.text) : null);
       b.type = 'button';
       b.onclick = () => pick(i);
@@ -214,15 +236,19 @@
     // Old block height: 108 with no comparison line, 110 with one, 114 when Views has one.
     const bh = deltas.some((d, i) => d && list[i].label === 'Views') ? 114 : deltas.some(Boolean) ? 110 : 108;
     let cur = 0;
-    const draw = () => chart(graph, list[cur], { uploads: data.uploads, monthly });
+    let granEl = null;
+    const draw = () => {
+      if (granEl) granEl.hidden = !list[cur]?.monthly;
+      chart(graph, list[cur], { uploads: data.uploads, monthly });
+    };
     const pick = (i) => { cur = i; blocks.forEach((b, k) => b.classList.toggle('og-on', k === i)); draw(); };
-    ctx.onResize(draw);
+    ctx.onResize?.(draw);
     foot.append(button('See more', opts.more || ctx.advanced));
     if (hasMonthly) {
-      const t = el('div', 'og-gran');
-      const mk = (name, v) => { const b = el('button', v === monthly ? 'og-on' : '', name); b.type = 'button'; b.onclick = () => { monthly = v; [...t.children].forEach((c) => c.classList.toggle('og-on', c === b)); draw(); }; return b; };
-      t.append(mk('Monthly', true), mk('Daily', false));
-      foot.append(t);
+      granEl = el('div', 'og-gran');
+      const mk = (name, v) => { const b = el('button', v === monthly ? 'og-on' : '', name); b.type = 'button'; b.onclick = () => { monthly = v; [...granEl.children].forEach((c) => c.classList.toggle('og-on', c === b)); draw(); }; return b; };
+      granEl.append(mk('Monthly', true), mk('Daily', false));
+      foot.append(granEl);
     }
     const n = el('div', 'og-card og-keycard', el('div', 'og-metrics', ...blocks), graph, foot);
     n.style.setProperty('--bh', bh + 'px');
@@ -234,32 +260,30 @@
   function driverCard(d) {
     if (!d) return null;
     let bar = null;
-    // No bar when a bound is missing or not a number, so it never prints NaN.
-    if (d.metric && [d.metric.value, d.metric.low, d.metric.high].every((v) => Number.isFinite(v))) {
+    if (d.metric && [d.metric.value, d.metric.low, d.metric.high].every((v) => Number.isFinite(v)) && d.metric.low <= d.metric.high) {
       const { value, low, high, typical } = d.metric;
-      // Bar geometry from the old page: 197px below usual, 262px usual, 197px above; bounds at 202 and 464.
-      const denom = typical || high || 1;
-      const off = (v) => 197 * Math.min(1, v / denom);
+      const denom = Number.isFinite(typical) && typical > 0 ? typical : (high > 0 ? high : 1);
+      const off = (v) => 197 * Math.min(1, Math.max(0, v) / denom);
       const x = value < low ? 202 - off(low - value) : value > high ? 464 + off(value - high) : 202 + 262 * ((value - low) / (high - low || 1));
       const point = el('div', 'og-range-point');
-      point.style.left = x - 7 + 'px';
+      point.style.left = `calc(${((x / 664) * 100).toFixed(2)}% - 7px)`;
       const badge = value < low ? icon('down', 24, 'og-trend') : value > high ? icon('down', 24, 'og-trend', true) : icon('check', 24, 'og-good');
       const label = el('div', 'og-range-label', badge,
         el('div', null, el('div', 'og-range-title', d.metric.title), el('div', 'og-range-sub', d.metric.subtitle)));
-      label.style.left = Math.max(0, Math.min(x - 27, 362)) + 'px';
+      label.style.left = `${(Math.max(0, Math.min(x - 27, 362)) / 664 * 100).toFixed(2)}%`;
       bar = el('div', 'og-range', label,
         el('div', 'og-range-bar', el('div', 'og-range-lo'), el('div', 'og-range-mid'), el('div', 'og-range-hi')), point,
         el('div', 'og-range-bounds', el('span', null, compact(low)), el('span', null, compact(high))));
     }
     return el('div', 'og-driver', el('h2', 'og-h18', d.title), el('div', 'og-driver-sub', d.subtitle), bar,
-      ...d.rows.map((r) => {
+      ...(d.rows || []).map((r) => {
         let link = null;
-        if (r.link) { link = el('a', 'og-driver-link', r.link); link.target = '_blank'; link.rel = 'noopener'; if (/^https:/.test(r.url)) link.href = r.url; }
+        if (r.link) { link = el('a', 'og-driver-link', r.link); link.target = '_blank'; link.rel = 'noopener'; if (/^https:\/\//.test(r.url)) link.href = r.url; }
         return el('div', 'og-driver-row', icon('cap', 24, 'og-cap'), el('div', null, el('p', null, r.text), link));
       }));
   }
 
-  const thumb = (v, cls) => { const i = el('img', cls); if (v.thumb) i.src = v.thumb; i.alt = ''; return i; };
+  const thumb = (v, cls) => { const i = el('img', cls); if (v?.thumb && /^https?:\/\//i.test(v.thumb)) i.src = v.thumb; i.alt = ''; return i; };
 
   function topTable(rows, ctx) {
     if (!rows.length) return null;
@@ -286,10 +310,12 @@
     }
   }
 
-  // The 48 hours / 60 minutes choice survives the card being rebuilt every minute.
-  let rtMode = '48';
+  // The 48 hour / 60 minutes choice survives the card being rebuilt every minute, reset on entity switch.
+  let rtMode = '48', rtEntity = '';
   function realtimeCard(rt, ctx, opts = {}) {
     if (!rt) return null;
+    const entKey = location.pathname;
+    if (entKey !== rtEntity) { rtEntity = entKey; rtMode = '48'; }
     const has60 = !!rt.hours60?.length;
     const traffic = rt.topKind === 'TRAFFIC_SOURCE_TYPE';
     const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -297,7 +323,8 @@
     const paint = () => {
       const m60 = has60 && rtMode === '60';
       const vals = ((m60 ? rt.hours60 : rt.hours) || []).map(num);
-      const total = m60 ? (rt.views60 ?? vals.reduce((a, b) => a + b, 0)) : rt.views48;
+      const rawTotal = m60 ? rt.views60 : rt.views48;
+      const total = rawTotal != null && Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : (vals.length ? vals.reduce((a, b) => a + b, 0) : null);
       const top = (m60 ? rt.top60 : rt.top) || [];
       const max = Math.max(...vals, 1);
       const bars = el('div', 'og-bars', ...vals.map((v) => { const b = el('i'); b.style.height = (v / max) * 100 + '%'; return b; }));
@@ -320,11 +347,12 @@
         tip.replaceChildren(el('div', 'og-tip-date', slotText(i)), el('div', 'og-tip-val', `${int(vals[i])} views`));
         tip.hidden = false;
         const w = tip.offsetWidth;
-        tip.style.left = Math.min(Math.max(0, ev.clientX - r.left - w / 2), r.width - w) + 'px';
+        tip.style.left = Math.max(0, Math.min(ev.clientX - r.left - w / 2, r.width - w)) + 'px';
       });
       bars.addEventListener('mouseleave', () => { tip.hidden = true; [...bars.children].forEach((b) => b.classList.remove('og-on')); });
-      sec.replaceChildren(el('div', 'og-big', total == null ? '—' : int(num(total))), el('div', 'og-sub', m60 ? 'Views · Last 60 minutes' : 'Views · Last 48 hours'));
-      chartBox.replaceChildren(tip, bars, el('div', 'og-barlabels', el('span', null, m60 ? '-60m' : '-48h'), el('span', null, 'Now')));
+      const labelLeft = m60 ? `-${vals.length || 60}m` : `-${vals.length || 48}h`;
+      sec.replaceChildren(el('div', 'og-big', total == null ? '—' : int(total)), el('div', 'og-sub', m60 ? 'Views · Last 60 minutes' : 'Views · Last 48 hours'));
+      chartBox.replaceChildren(tip, bars, el('div', 'og-barlabels', el('span', null, labelLeft), el('span', null, 'Now')));
       topBox.hidden = !top.length;
       topBox.replaceChildren(el('div', 'og-rt-head', el('span', null, traffic ? 'Top traffic sources' : 'Top content'), el('span', null, 'Views')),
         ...top.map((v) => {
@@ -389,7 +417,7 @@
     const cells = [];
     const paint = () => {
       ia.textContent = day(a); iz.textContent = day(z);
-      const days = Math.round((z - a) / 864e5) + 1;
+      const days = Math.round((Date.UTC(z.getFullYear(), z.getMonth(), z.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / 864e5) + 1;
       count.textContent = `${days} day${days > 1 ? 's' : ''} selected`;
       for (const [c, t] of cells) {
         c.classList.toggle('og-in', t >= +a && t <= +z);
@@ -427,16 +455,18 @@
     box.append(el('div', 'og-dlg-top', ia, el('span', null, '–'), iz), count,
       el('div', 'og-dlg-w', ...['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((x) => el('span', null, x))), scroll, el('div', 'og-dlg-foot', cancel, apply));
     paint();
-    box.show = () => { const t = cells.find(([, v]) => v === +a); if (t) scroll.scrollTop = t[0].parentElement.offsetTop - scroll.offsetTop; };
+    box.show = () => { const t = cells.find(([, v]) => v === +a); if (t) scroll.scrollTop = t[0].parentElement.offsetTop; };
     return box;
   }
 
   let closeOpenPicker = null;
   document.addEventListener('click', () => { if (closeOpenPicker) closeOpenPicker(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && closeOpenPicker) closeOpenPicker(); });
 
   function periodPicker(PERIODS, cur, range, onPick, seriesEnds) {
     const list = el('div', 'og-menu');
     list.hidden = true;
+    list.onclick = (e) => e.stopPropagation();
     const wrap = el('div', 'og-period-wrap');
     const close = () => {
       list.hidden = true;
@@ -487,13 +517,20 @@
 
   function analysesCard(a) {
     if (!a) return null;
-    const bar = (d) => {
-      const fmt = d.type === 'TOTAL_ESTIMATED_EARNINGS' ? (v) => money(v / 1000) : compact;
-      return el('div', 'og-an-m', el('div', 'og-an-t', d.title, ' ', el('b', null, fmt(d.value))),
-        d.low != null ? el('div', 'og-sub2', `Usual range ${fmt(d.low)}–${fmt(d.high)}`) : null);
+    const fmtMetric = (type, v) => {
+      if (v == null || !Number.isFinite(Number(v))) return '—';
+      const n = Number(v);
+      if (type === 'TOTAL_ESTIMATED_EARNINGS') return money(n / 1000);
+      if (type === 'EXTERNAL_WATCH_TIME') return compact(hours(n));
+      if (type === 'AVERAGE_WATCH_TIME') return clock(n);
+      if (type === 'SUBSCRIBERS_NET_CHANGE') return (n > 0 ? '+' : '') + compact(n);
+      if (/_VTR$|PERCENT/.test(type || '')) return n.toFixed(1) + '%';
+      return compact(n);
     };
-    return el('div', 'og-an', el('h2', 'og-h18 og-an-h', a.title), ...a.items.map((x) => {
-      const more = el('div', 'og-an-more', ...x.data.map(bar));
+    const bar = (d) => el('div', 'og-an-m', el('div', 'og-an-t', d.title, ' ', el('b', null, fmtMetric(d.type, d.value))),
+      d.low != null && d.high != null ? el('div', 'og-sub2', `Usual range ${fmtMetric(d.type, d.low)}–${fmtMetric(d.type, d.high)}`) : null);
+    return el('div', 'og-an', el('h2', 'og-h18 og-an-h', a.title), ...(a.items || []).map((x) => {
+      const more = el('div', 'og-an-more', ...(x.data || []).map(bar));
       more.hidden = true;
       const chev = el('button', 'og-an-chev', icon('caret', 24));
       chev.type = 'button';
@@ -529,12 +566,13 @@
     const period = window.OGData.periodOf(periodKey);
     const pts = data.metrics[0]?.series || [];
     const range = pts.length ? rangeText(pts[0].x, pts[pts.length - 1].x) : '';
-    // Years and months compare against the same number of days just before them.
+    // Years and months compare against the same number of calendar days just before them.
     let prevRange = '';
     if (pts.length > 1 && !period.days) {
-      const start = pts[0].x;
-      const b = start - 864e5, a0 = new Date(start); a0.setDate(a0.getDate() - pts.length);
-      prevRange = rangeText(+a0, b);
+      const s0 = new Date(pts[0].x);
+      const b = new Date(s0.getFullYear(), s0.getMonth(), s0.getDate() - 1).getTime();
+      const a0 = new Date(s0.getFullYear(), s0.getMonth(), s0.getDate() - pts.length).getTime();
+      prevRange = rangeText(a0, b);
     }
     const key = keyCard(data, period, s, { prevRange, more: () => s.explore('key') });
     shell(root, { ...s, range, active: 'Overview', monetized: data.monetized, ends: pts.length ? [pts[0].x, pts[pts.length - 1].x] : null },
@@ -543,10 +581,16 @@
           data.hint ? el('div', 'og-hint', data.hint) : null,
           data.title ? el('h2', 'og-title', data.title) : null,
           data.subtitle ? el('div', 'og-subtitle', data.subtitle) : null,
-          key.node, driverCard(data.driver), analysesCard(data.analyses), topTable(data.top, s)),
-        el('div', 'og-rail', realtimeCard(data.realtime, s), latestCard(data.latest, s))));
+          key.node,
+          safeCard(() => driverCard(data.driver), data.driver?.title),
+          safeCard(() => analysesCard(data.analyses), data.analyses?.title),
+          safeCard(() => topTable(data.top, s), 'Your top content in this period')),
+        el('div', 'og-rail',
+          safeCard(() => realtimeCard(data.realtime, s), 'Realtime'),
+          safeCard(() => latestCard(data.latest, s), 'Latest content'))));
     key.start();
   }
 
-  window.OGUI = { render: renderOverview, realtimeCard, rangeText, el, svg, icon, button, thumb, keyCard, shell, compact, int, money, clock, day, hours, chart, periodPicker, delta, safeCard, show, showFull };
+  const closePickers = () => { if (closeOpenPicker) closeOpenPicker(); };
+  window.OGUI = { render: renderOverview, realtimeCard, rangeText, el, svg, icon, button, thumb, keyCard, shell, compact, int, money, clock, day, hours, chart, periodPicker, closePickers, delta, safeCard, show, showFull };
 })();

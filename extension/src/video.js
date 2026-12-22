@@ -11,7 +11,12 @@
     Audience: ['rgb(145,47,192)', 'rgba(145,47,192,.1)'], Revenue: ['rgb(0,180,162)', 'rgba(0,180,162,.1)'],
   };
   const METRIC_NAME = { EXTERNAL_VIEWS: 'Views', EXTERNAL_WATCH_TIME: 'Watch time', TOTAL_ESTIMATED_EARNINGS: 'Estimated', AD_GROSS_REVENUE: 'YouTube ad revenue' };
-  const MOMENT = { INTRO: 'Intro', SPIKE: 'Spike', SPIKES: 'Spike', DIP: 'Dip', DIPS: 'Dip', TOP_MOMENT: 'Top moment', TOP_MOMENTS: 'Top moment', CONTINUOUS_SEGMENT: 'Continuous segment', CONTINUOUS_SEGMENTS: 'Continuous segment' };
+  const MOMENT = {
+    INTRO: 'Intro', SPIKE: 'Spike', SPIKES: 'Spike', STEP_UP: 'Spike',
+    DIP: 'Dip', DIPS: 'Dip', STEP_DOWN: 'Dip',
+    TOP_MOMENT: 'Top moment', TOP_MOMENTS: 'Top moment', KEY_MOMENT: 'Top moment', ABOVE_TYPICAL: 'Top moment',
+    CONTINUOUS_SEGMENT: 'Continuous segment', CONTINUOUS_SEGMENTS: 'Continuous segment', FLAT_SEGMENT: 'Continuous segment',
+  };
   const titleCache = Object.create(null);
 
   const num = (v) => { const n = Number(v); return v == null || v === '' || !Number.isFinite(n) ? null : n; };
@@ -79,13 +84,13 @@
     if (pct == null || (likes == null && dislikes == null && !pct)) return card(title, sub, empty(NONE), seeMore(s, c));
     const up = Math.min(100, Math.max(0, pct));
     const a = el('i', 'og-vlikes-up'), b = el('i', 'og-vlikes-down');
-    a.style.flex = String(Math.max(up, 0.0001));
+    a.style.flex = String(Math.max(up, 0));
     b.style.flex = String(Math.max(100 - up, 0));
     const counts = [likes == null ? null : plural(likes, 'like'), dislikes == null ? null : plural(dislikes, 'dislike'), shares == null ? null : plural(shares, 'share')].filter(Boolean);
     return card(title, sub, el('div', 'og-vlikes',
       el('div', 'og-vlikes-big', pct1(pct)),
       el('div', 'og-vlikes-cap', 'of ratings are likes'),
-      el('div', 'og-vlikes-bar', a, up < 100 ? b : null),
+      el('div', 'og-vlikes-bar', up > 0 ? a : null, up < 100 ? b : null),
       el('div', 'og-vlikes-legend',
         el('span', null, el('i', 'og-vlikes-up'), 'Likes'), el('span', null, el('i', 'og-vlikes-down'), 'Dislikes')),
       counts.length ? el('div', 'og-vlikes-counts', counts.join(' · ')) : null), seeMore(s, c));
@@ -97,18 +102,31 @@
     const vd = reth?.audienceRetentionHighlightsCardData?.videosData?.[0];
     const mcols = cd?.chartData?.metricColumns || [], dcols = cd?.chartData?.dimensionColumns || [];
     const mcol = mcols.find((x) => x?.metric?.type === 'AUDIENCE_WATCH_RELATIVE') || mcols[0];
-    let pts = vals(mcol).map(num);
+    const undef = new Set(mcol?.undefinedValueIndices || []);
+    let pts = vals(mcol).map((v, i) => (undef.has(i) ? null : num(v)));
     let offs = vals(dcols.find((x) => x?.dimension?.type === 'AUDIENCE_INDEX') || dcols[0]).map(num);
-    if (pts.filter((v) => v != null).length < 2) { pts = (vd?.retentionValues || []).map(num); offs = []; }
+    let fromCurve = pts.filter((v) => v != null).length >= 2;
+    if (!fromCurve) {
+      pts = (vd?.retentionValues || []).map(num);
+      offs = [];
+    }
+    if (pts.filter((v) => v != null).length < 2) return null;
     pts = pts.map((v) => (v == null ? 0 : v));
-    if (pts.length < 2) return null;
-    // Some responses use 0–1 instead of 0–100. A retention curve always starts near the top, so a tiny maximum means fractions.
-    const isFrac = Math.max(...pts) <= 2;
+    // Some responses use 0–1 ratios instead of 0–100 percentages (never rescale explicit percentages).
+    const isPctCol = fromCurve && Array.isArray(mcol?.percentages?.values);
+    const isFrac = !isPctCol && Math.max(...pts) <= 1.5 && Math.max(...pts) > 0;
     if (isFrac) pts = pts.map((v) => v * 100);
-    const sum = (name) => num(vals((cd?.sumData?.metricColumns || []).find((x) => x?.metric?.type === name))[0]);
+    const sum = (name) => {
+      const col = (cd?.sumData?.metricColumns || []).find((x) => x?.metric?.type === name);
+      if (!col || col.undefinedValueIndices?.includes(0)) return null;
+      return num(vals(col)[0]);
+    };
     const avgMs = sum('AVERAGE_WATCH_TIME') ?? num(vd?.metricTotals?.avgViewDurationMillis);
-    let avgPct = sum('AVERAGE_WATCH_PERCENTAGE') ?? num(vd?.metricTotals?.avgPercentageWatched);
-    if (isFrac && avgPct != null && avgPct > 0 && avgPct <= 2 && sum('AVERAGE_WATCH_PERCENTAGE') == null) avgPct *= 100;
+    const sumAvgPct = sum('AVERAGE_WATCH_PERCENTAGE');
+    const vdAvgPct = num(vd?.metricTotals?.avgPercentageWatched);
+    // vd.metricTotals.avgPercentageWatched is always 0–1 even when retentionValues is 0–100.
+    let avgPct = sumAvgPct ?? vdAvgPct;
+    if (sumAvgPct == null && vdAvgPct != null && vdAvgPct > 0 && vdAvgPct <= 1.5) avgPct *= 100;
     // Video length: Studio's own number when it sent one, else average watch time ÷ average % watched.
     let secs = null;
     for (const c of [ret, reth]) {
@@ -118,17 +136,21 @@
       secs = num(hit?.lengthSeconds) || null;
     }
     if (!secs && avgMs && avgPct) secs = avgMs / 1000 / (avgPct / 100);
-    // Where each point sits in the video, 0–1.
     const n = pts.length;
-    const maxOff = offs.length === n && offs.every((v) => v != null) ? Math.max(...offs) : null;
-    const at = (i) => (maxOff == null ? i / (n - 1) : Math.min(1, offs[i] / (maxOff <= 1.0001 ? 1 : 100)));
+    const rawMaxOff = offs.length === n && offs.every((v) => v != null) ? Math.max(...offs) : null;
+    const maxOff = rawMaxOff != null && rawMaxOff > 0 ? rawMaxOff : null;
+    const at = (i) => (maxOff == null ? i / (n - 1) : Math.max(0, Math.min(1, offs[i] / (maxOff <= 1.0001 ? 1 : 100))));
+    const tp = vd?.typicalPerformance;
+    const lower = Array.isArray(tp?.lowerBoundaryValues) ? tp.lowerBoundaryValues.map(num) : null;
+    const upper = Array.isArray(tp?.upperBoundaryValues) ? tp.upperBoundaryValues.map(num) : null;
+    const typical = lower && upper && lower.length >= 2 && upper.length >= 2 ? { lower, upper } : null;
     const moments = (vd?.highlights || []).map((h) => {
       const kind = String(h?.type || '').replace(/^HIGHLIGHT_TYPE_/, '');
       const r = h?.range || {};
       const last = num(r.lastIndex), first = num(r.firstIndex) ?? (kind === 'INTRO' ? 0 : null);
       return { kind, name: MOMENT[kind] || null, first, last, startSec: num(r.startSec) ?? (kind === 'INTRO' ? 0 : null), endSec: num(r.endSec), score: num(h?.score) };
     });
-    return { pts, at, secs, avgMs, avgPct, moments };
+    return { pts, at, secs, avgMs, avgPct, moments, typical };
   }
 
   // Audience retention: line + area over the whole video, hover for the exact moment.
@@ -139,36 +161,46 @@
     const src = ret || reth;
     const d = retentionData(ret, reth);
     if (!d) return card(title, sub, empty('Not enough data to show this report.'), seeMore(s, src));
-    const { pts, at, secs, avgMs, avgPct, moments } = d;
+    const { pts, at, secs, avgMs, avgPct, moments, typical } = d;
     const n = pts.length;
-    const maxY = Math.max(100, Math.ceil(Math.max(...pts) / 20) * 20);
-    const step = maxY <= 100 ? 50 : maxY <= 160 ? 40 : Math.ceil(maxY / 4 / 20) * 20;
+    const typMax = typical ? Math.max(...typical.upper.filter((v) => v != null), 0) : 0;
+    const rawMax = Math.max(100, ...pts, typMax);
+    const step = rawMax <= 100 ? 50 : rawMax <= 160 ? 40 : Math.ceil(rawMax / 4 / 20) * 20;
+    const maxY = Math.ceil(rawMax / step) * step;
     const timeAt = (f) => (secs ? clock(Math.round(f * secs) * 1000) : Math.round(f * 100) + '% of the video');
     const host = el('div', 'og-vret-chart');
     const tip = el('div', 'og-tip og-vret-tip');
     tip.hidden = true;
     const H = 216, L = 4, R = 46, T = 12, B = 26;
     let W = 0, cursor = null, dot = null;
-    const X = (i) => L + (i / (n - 1)) * (W - L - R);
+    const xf = (f) => L + f * (W - L - R);
+    const X = (i) => xf(at(i));
     const Y = (v) => T + (1 - v / maxY) * (H - T - B);
     const draw = () => {
       W = Math.max(260, Math.round(host.clientWidth) || 556);
       const g = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'og-svg og-vret-svg' });
-      for (let v = 0; v <= maxY + 0.01; v += step) {
+      for (let k = 0; k * step <= maxY + 0.01; k++) {
+        const v = k * step;
         g.append(svg('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), class: v === 0 ? 'og-vret-base' : 'og-vret-grid' }));
         const t = svg('text', { x: W - R + 8, y: Y(v) + 4, class: 'og-vret-ax' });
         t.textContent = v + '%';
         g.append(t);
       }
       if (maxY > 100 && 100 % step) g.append(svg('line', { x1: L, x2: W - R, y1: Y(100), y2: Y(100), class: 'og-vret-grid og-vret-100' }));
+      if (typical) {
+        const tn = Math.min(typical.upper.length, typical.lower.length);
+        const upPts = Array.from({ length: tn }, (_, i) => `${i ? 'L' : 'M'}${xf(i / (tn - 1)).toFixed(1)},${Y(typical.upper[i] ?? 0).toFixed(1)}`).join('');
+        const loPts = Array.from({ length: tn }, (_, i) => tn - 1 - i).map((i) => `L${xf(i / (tn - 1)).toFixed(1)},${Y(typical.lower[i] ?? 0).toFixed(1)}`).join('');
+        g.append(svg('path', { d: `${upPts}${loPts}Z`, class: 'og-vret-typ' }));
+      }
       // Shade the intro, the stretch the "still watching" number is about.
       const intro = moments.find((m) => m.kind === 'INTRO' && m.last != null && m.last > 0 && m.last < n);
-      if (intro) g.append(svg('rect', { x: X(0), y: T, width: Math.max(0, X(intro.last) - X(0)), height: H - T - B, class: 'og-vret-intro' }));
+      if (intro) g.append(svg('rect', { x: xf(0), y: T, width: Math.max(0, X(intro.last) - xf(0)), height: H - T - B, class: 'og-vret-intro' }));
       const line = pts.map((v, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join('');
       g.append(svg('path', { d: `${line}L${X(n - 1).toFixed(1)},${Y(0)}L${X(0).toFixed(1)},${Y(0)}Z`, class: 'og-vret-area' }));
       g.append(svg('path', { d: line, class: 'og-vret-line' }));
       [[0, 'start'], [0.5, 'middle'], [1, 'end']].forEach(([f, anchor]) => {
-        const t = svg('text', { x: L + f * (W - L - R), y: H - 6, 'text-anchor': anchor, class: 'og-vret-ax' });
+        const t = svg('text', { x: xf(f), y: H - 6, 'text-anchor': anchor, class: 'og-vret-ax' });
         t.textContent = secs ? clock(Math.round(f * secs) * 1000) : Math.round(f * 100) + '%';
         g.append(t);
       });
@@ -183,7 +215,9 @@
       const r = host.getBoundingClientRect();
       if (!r.width || !cursor || W - L - R <= 0) return;
       const k = W / r.width;
-      const i = Math.min(n - 1, Math.max(0, Math.round((((ev.clientX - r.left) * k - L) / (W - L - R)) * (n - 1))));
+      const targetF = Math.max(0, Math.min(1, ((ev.clientX - r.left) * k - L) / (W - L - R)));
+      let i = 0, best = Infinity;
+      for (let j = 0; j < n; j++) { const dist = Math.abs(at(j) - targetF); if (dist < best) { best = dist; i = j; } }
       const x = X(i), y = Y(pts[i]);
       cursor.setAttribute('x1', x); cursor.setAttribute('x2', x);
       dot.setAttribute('cx', x); dot.setAttribute('cy', y);
@@ -191,7 +225,7 @@
       tip.replaceChildren(el('div', 'og-tip-date', timeAt(at(i))), el('div', 'og-tip-val', pct1(pts[i])));
       tip.hidden = false;
       const w = tip.offsetWidth;
-      tip.style.left = Math.min(Math.max(0, x / k - w / 2), Math.max(0, r.width - w)) + 'px';
+      tip.style.left = Math.max(0, Math.min(x / k - w / 2, r.width - w)) + 'px';
     });
     host.addEventListener('mouseleave', () => { tip.hidden = true; if (cursor) cursor.style.display = dot.style.display = 'none'; });
     opts.onDraw?.(draw);
@@ -239,7 +273,6 @@
     // "Since published" has no previous period to compare with.
     if (life) period = { ...period, noPrev: true, days: undefined };
     const LIFE = isShort ? 'Since uploaded' : 'Since published';
-    const P = s.periodKey === 'since_publish' ? LIFE : period.label === 'Custom' ? '' : period.label || '';
 
     let metrics = Array.isArray(data.metrics) ? data.metrics : null;
     if (!metrics && data.kmCard) { try { metrics = D().metricsOf(data.kmCard); } catch { metrics = null; } }
@@ -247,6 +280,7 @@
     const pts = metrics[0]?.series || [];
     const range = pts.length ? rangeText(pts[0].x, pts[pts.length - 1].x) : '';
     const ends = pts.length ? [pts[0].x, pts[pts.length - 1].x] : null;
+    const P = s.periodKey === 'since_publish' ? LIFE : period.label === 'Custom' ? range : period.label || '';
 
     // One resize hook for the key chart and the retention curve together.
     const redraws = [], starts = [];
@@ -290,9 +324,9 @@
       device: () => slot('device', 'Device type', P, (c) => tcard(c, 'Device type', subOf(''), s, { share: true }), { secondary: true }),
       lang: () => slot('lang', 'Top subtitle/CC languages', joinSub('Views', P), (c) => tcard(c, 'Top subtitle/CC languages', subOf('Views'), s, { share: true, max: 5 }), { secondary: true }),
       formats: () => slot('formats', 'Formats your viewers watch on YouTube', P, (c) => K().formats(c, P), { secondary: true }),
-      sources: () => slot('sources', 'How you make money', joinSub('Estimated', P), (c) => tcard(c, 'How you make money', joinSub('Estimated', P), s, { barMax: 146, dropZero: true })),
+      sources: () => slot('sources', 'How you make money', joinSub('Estimated', P), (c) => tcard(c, 'How you make money', joinSub('Estimated', P), s, { barMax: 146, dropZero: true, share: true })),
       cpm: () => slot('cpm', 'How much advertisers pay', P, (c) => cpmCard(c, 'How much advertisers pay', P, s), { secondary: isShort }),
-      adtypes: () => slot('adtypes', 'Earnings by ad type', joinSub('YouTube ad revenue', P), (c) => tcard(c, 'Earnings by ad type', joinSub('YouTube ad revenue', P), s, { barMax: 146 }), { secondary: isShort }),
+      adtypes: () => slot('adtypes', 'Earnings by ad type', joinSub('YouTube ad revenue', P), (c) => tcard(c, 'Earnings by ad type', joinSub('YouTube ad revenue', P), s, { barMax: 146, dropZero: true, share: true }), { secondary: isShort }),
       perf: () => slot('perf', `${isShort ? 'Short' : 'Video'} performance`, P, (c) => K().revenuePerf(c, `${isShort ? 'Short' : 'Video'} performance`, P, s), { secondary: true }),
     };
     const LAYOUT = {
@@ -327,6 +361,7 @@
         if (typeof t === 'string' && t.trim()) { name = t.trim(); break; }
       }
       if (!name && titleCache[vidId]) name = titleCache[vidId];
+      if (!name) name = document.querySelector('ytcp-entity-page #entity-name, #entity-name')?.textContent?.trim() || '';
     }
     if (vidId && name) titleCache[vidId] = name;
     const vtitle = name ? el('div', 'og-vtitle', el('div', 'og-vtitle-name', name), el('div', 'og-vtitle-sub', joinSub(isShort ? 'Short' : 'Video', s.periodKey === 'since_publish' ? LIFE : range || P))) : null;

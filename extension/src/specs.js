@@ -71,6 +71,7 @@
       left: [['traffic', trafficTypes()], ['ext', trafficDetail('EXT_URL')], ['playlists', trafficDetail('PLAYLIST')]],
       right: [
         isShort ? ['shortsEng', shortsEngagement()] : ['funnel', card({ funnelCardConfig: {} })],
+        ...(isShort ? [] : [['shortsEng', shortsEngagement()]]),
         ['suggested', trafficDetail('YT_RELATED')],
         ['search', trafficDetail('YT_SEARCH')],
       ],
@@ -99,11 +100,11 @@
         ['formats', card({ formatsAudienceWatchOnYtCardConfig: { includeTrendAnalysis: true, checkContentAudienceWatch: false } })],
       ],
     }),
-    REVENUE: () => ({
-      top: [['km', keyMetrics(['TOTAL_ESTIMATED_EARNINGS', 'EPM', 'CPM'], FAIL_PAGE)]],
-      left: [['sources', table('EARNINGS_SOURCE_ALL', 'TOTAL_ESTIMATED_EARNINGS', 5)], ['cpm', card({ cpmCardConfig: {} })]],
+    REVENUE: (isShort) => ({
+      top: [['km', keyMetrics(isShort ? ['TOTAL_ESTIMATED_EARNINGS', 'EPM'] : ['TOTAL_ESTIMATED_EARNINGS', 'EPM', 'CPM'], FAIL_PAGE)]],
+      left: [['sources', table('EARNINGS_SOURCE_ALL', 'TOTAL_ESTIMATED_EARNINGS', 5)], ...(isShort ? [] : [['cpm', card({ cpmCardConfig: {} })]])],
       right: [
-        ['adtypes', table('ADTYPES', 'AD_GROSS_REVENUE', 5)],
+        ...(isShort ? [] : [['adtypes', table('ADTYPES', 'AD_GROSS_REVENUE', 5)]]),
         ['perf', card({ revenuePerformanceByContentTypeCardConfig: {
           tableCardConfig: { dimension: 'VIDEO', metrics: ['TOTAL_ESTIMATED_EARNINGS'], order: 'ANALYTICS_TABLE_CARD_ORDER_TOP_METRIC', maxRowCount: 5 },
         } })],

@@ -1,7 +1,7 @@
 html.og-active main#main > .all-pages { display: none !important; }
-#og-root { --t1: #0f0f0f; --t2: #606060; --bd: rgba(0,0,0,.1); --bg: #fff; --tone: rgba(0,0,0,.05); --ln: rgba(0,0,0,.4); --hov: rgba(0,0,0,.1); --ac: rgb(47,165,203); --acf: rgba(47,165,203,.1); --ok: rgb(16,117,22); --link: rgb(6,95,212);
+#og-root { --t1: #0f0f0f; --t2: #606060; --bd: rgba(0,0,0,.1); --bg: #fff; --tone: rgba(0,0,0,.05); --ln: rgba(0,0,0,.4); --hov: rgba(0,0,0,.1); --ac: rgb(47,165,203); --acf: rgba(47,165,203,.1); --ok: rgb(16,117,22); --link: rgb(6,95,212); --st0: rgb(45,6,70);
   box-sizing: border-box; flex: 1 1 auto; min-width: 0; height: max-content; font: 14px/20px Roboto, Noto, sans-serif; color: var(--t1); background: var(--bg); }
-html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,255,255,.2); --bg: #282828; --tone: rgba(255,255,255,.1); --acf: rgba(47,165,203,.2); --ln: rgba(255,255,255,.4); --hov: rgba(255,255,255,.2); --ok: #2ba640; --link: #3ea6ff; }
+html[dark]:not([dark="false"]) #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,255,255,.2); --bg: #282828; --tone: rgba(255,255,255,.1); --acf: rgba(47,165,203,.2); --ln: rgba(255,255,255,.4); --hov: rgba(255,255,255,.2); --ok: #2ba640; --link: #3ea6ff; --st0: rgb(156,92,214); color-scheme: dark; }
 #og-root * { box-sizing: border-box; }
 #og-root button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 #og-root h1, #og-root h2, #og-root p { margin: 0; }
@@ -83,7 +83,7 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
 .og-range-mid { flex: 262; background: var(--ok); opacity: .35; border-radius: 3px; }
 .og-range-hi { flex: 197; background: var(--ok); border-radius: 3px; }
 .og-range-point { position: absolute; top: 75px; width: 14px; height: 14px; background: var(--bg); border: 3px solid var(--bd); border-radius: 50%; }
-.og-range-bounds { position: absolute; top: 85px; left: 199px; width: 266px; display: flex; justify-content: space-between; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--t2); }
+.og-range-bounds { position: absolute; top: 85px; left: 30%; width: 40%; display: flex; justify-content: space-between; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--t2); }
 .og-driver-row { display: flex; gap: 20px; padding-top: 8px; text-align: left; font-size: 14px; line-height: 20px; color: var(--t2); }
 #og-root .og-cap { color: var(--t2); }
 .og-driver-row p { padding-bottom: 8px; }
@@ -138,7 +138,7 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
 /* latest content */
 .og-latest { padding: 0 16px 16px; }
 .og-latest-head { margin: 0 -16px; padding: 14px 16px 10px; font-size: 18px; line-height: 26px; font-weight: 700; }
-.og-latest-thumb { position: relative; width: 168px; height: 252px; overflow: hidden; border-radius: 8px; margin-bottom: 8px; background: #3a3a3a; }
+.og-latest-thumb { position: relative; width: 168px; height: 252px; overflow: hidden; border-radius: 8px; margin-bottom: 8px; background: var(--tone); }
 .og-latest-img { position: absolute; top: 0; left: 0; width: 168px; height: 100%; object-fit: cover; display: block; }
 .og-latest-thumb::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 72px; background: linear-gradient(transparent, rgba(0,0,0,.75)); }
 .og-latest-name { position: absolute; left: 0; right: 0; bottom: 10px; z-index: 1; padding: 0 16px; color: #fff; font-size: 14px; line-height: 20px; font-weight: 500; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -203,7 +203,7 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
 .og-funnel > * { position: absolute; left: 0; right: 0; }
 .og-f-big { font-size: 24px; line-height: 36px; font-weight: 700; }
 .og-f-mid { padding: 16px 0 14px; color: var(--t2); }
-.og-f-bar { display: flex; gap: 1px; width: 307px; height: 4px; margin: 0 auto; }
+.og-f-bar { display: flex; gap: 1px; width: 307px; max-width: calc(100% - 32px); height: 4px; margin: 0 auto; }
 .og-f-bar i { display: block; }
 .og-perf { padding: 6px 0 24px; }
 .og-perf ~ .og-trow:last-child { margin-bottom: 8px; }
@@ -321,8 +321,11 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
 #og-root .og-h-clock { color: var(--t1); }
 .og-base { stroke: var(--ln); stroke-width: 1; }
 .og-mk { fill: rgb(96,96,96); }
+html[dark]:not([dark="false"]) #og-root .og-mk, #og-root.og-dark .og-mk { fill: #909090; }
 .og-mk-p { fill: #fff; }
 .og-mk-t { fill: #fff; font-size: 10px; font-weight: 500; }
+html[dark]:not([dark="false"]) #og-root .og-mk-p, #og-root.og-dark .og-mk-p,
+html[dark]:not([dark="false"]) #og-root .og-mk-t, #og-root.og-dark .og-mk-t { fill: #181818; }
 .og-tip { padding: 16px 20px; border: 1px solid var(--bd); border-radius: 16px; box-shadow: 0 1px 8px rgba(0,0,0,.25); }
 .og-tip-date { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--t1); }
 .og-tip-val { font-size: 24px; line-height: 32px; font-weight: 400; color: var(--ac); margin-top: 2px; }
@@ -351,7 +354,7 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
 .og-an-more[hidden] { display: none; }
 .og-an-m { padding-top: 12px; }
 .og-an-t b { font-weight: 500; }
-.og-dlg { position: absolute; right: 0; top: 2px; z-index: 30; width: 268px; height: 392px; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--bd); border-radius: 12px; box-shadow: 0 4px 32px rgba(0,0,0,.2); }
+.og-dlg { position: absolute; right: 0; top: 2px; z-index: 30; width: 280px; height: 392px; max-height: min(392px, calc(100vh - 140px)); display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--bd); border-radius: 12px; box-shadow: 0 4px 32px rgba(0,0,0,.2); }
 .og-dlg-top { display: flex; align-items: center; gap: 10px; padding: 12px 16px 0; }
 .og-dlg-in { flex: 1; height: 32px; font-size: 16px; line-height: 28px; border-bottom: 1px solid var(--t2); }
 .og-dlg-n { padding: 12px 16px 4px; font-size: 14px; }
@@ -374,10 +377,6 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
 .og-pulse { animation: og-pulse 1.6s ease-out infinite; }
 .og-ret-r .og-svg { max-width: 100%; height: auto; }
 
-/* Channels that never earned: no Revenue tab or revenue block on Studio's own old page. */
-.og-no-revenue #earn_revenue,
-.og-no-revenue #key-metric-blocks > #TOTAL_ESTIMATED_EARNINGS-tab { display: none !important; }
-
 /* ---------- v1.2.0: Video analytics (long-form + Shorts) ---------- */
 .og-vpage { min-width: 0; }
 .og-vtitle { display: flex; align-items: baseline; gap: 12px; max-width: 1232px; margin: 16px 24px 0; min-width: 0; }
@@ -392,16 +391,15 @@ html[dark] #og-root, #og-root.og-dark { --t1: #fff; --t2: #aaa; --bd: rgba(255,2
 #og-root .og-rt-tog button { height: 26px; padding: 0 12px; border-radius: 13px; font-size: 12px; line-height: 26px; font-weight: 500; color: var(--t2); white-space: nowrap; }
 #og-root .og-rt-tog button:hover { color: var(--t1); }
 #og-root .og-rt-tog button.og-on { background: var(--bg); color: var(--t1); box-shadow: 0 0 0 1px var(--bd); }
-html[dark] #og-root .og-rt-tog button.og-on, #og-root.og-dark .og-rt-tog button.og-on { background: rgba(255,255,255,.14); }
+html[dark]:not([dark="false"]) #og-root .og-rt-tog button.og-on, #og-root.og-dark .og-rt-tog button.og-on { background: rgba(255,255,255,.14); }
 #og-root .og-rt-tog button:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
 #og-root .og-rt-top[hidden] { display: none; }
 .og-rt-src { height: 36px; cursor: default; }
 .og-rt-src .og-rt-name { font-size: 13px; line-height: 20px; }
 
-/* Five key tiles (monetized Shorts): keep every number on one line, scroll cleanly when narrow. */
-.og-keycard.og-v5 { overflow-x: auto; }
-.og-keycard.og-v5 .og-metrics { min-width: 620px; }
-#og-root .og-keycard.og-v5 .og-metric { padding-left: 4px; padding-right: 4px; }
+/* Five key tiles (monetized Shorts): keep every number on one line, scroll the tile row cleanly when narrow. */
+.og-keycard.og-v5 .og-metrics { min-width: 0; overflow-x: auto; }
+#og-root .og-keycard.og-v5 .og-metric { flex: 1 0 116px; padding-left: 4px; padding-right: 4px; }
 .og-keycard.og-v5 .og-metric-label { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .og-keycard.og-v5 .og-metric-total { font-size: 22px; white-space: nowrap; }
 .og-keycard.og-v5 .og-metric-delta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
@@ -422,7 +420,8 @@ html[dark] #og-root .og-rt-tog button.og-on, #og-root.og-dark .og-rt-tog button.
 .og-vret-100 { stroke: var(--t2); stroke-dasharray: 4 4; opacity: .7; }
 .og-vret-ax { fill: var(--t2); font-size: 12px; }
 .og-vret-intro { fill: var(--tc, var(--ac)); opacity: .07; }
-html[dark] #og-root .og-vret-intro, #og-root.og-dark .og-vret-intro { opacity: .16; }
+html[dark]:not([dark="false"]) #og-root .og-vret-intro, #og-root.og-dark .og-vret-intro { opacity: .16; }
+.og-vret-typ { fill: var(--t2); opacity: .14; stroke: none; }
 .og-vret-area { fill: var(--tc, var(--ac)); opacity: .12; stroke: none; }
 .og-vret-line { fill: none; stroke: var(--tc, var(--ac)); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .og-vret-cursor { stroke: var(--t2); stroke-width: 1; shape-rendering: crispEdges; pointer-events: none; }
@@ -460,24 +459,30 @@ i.og-vlikes-down { background: var(--t2); opacity: .45; }
 .og-main > .og-vkeyfail { margin: 24px 12px 12px; }
 .og-tabbody > .og-vkeyfail { margin: 0 0 24px; }
 
-/* Responsive layout overrides (kept last so they win the cascade). */
-@media (max-width: 1100px) {
+/* Responsive layout overrides (kept last so they win the cascade; accounts for Studio's 248px sidebar). */
+@media (max-width: 1320px) {
   .og-cols { grid-template-columns: minmax(0, 1fr); }
   .og-2col { grid-template-columns: minmax(0, 1fr); }
   .og-toprow { flex-wrap: wrap; }
   .og-ret { height: auto; padding-bottom: 24px; }
+  .og-ret-top { height: auto; flex-wrap: wrap; gap: 8px; }
   .og-ret-b { flex-direction: column; height: auto; }
   .og-ret-l { height: auto; border-right: 0; border-bottom: 1px solid var(--bd); }
   .og-ret-r { flex: none; }
+  .og-ret-player { height: auto; aspect-ratio: 16 / 9; }
   .og-sticky { height: auto; flex-wrap: wrap; }
-  .og-tabs { flex: 1 1 100%; overflow-x: auto; }
+  .og-tabs { flex: 1 1 100%; overflow-x: auto; border-bottom: 1px solid var(--bd); }
   .og-period-wrap { position: relative; left: auto; top: auto; margin: 0 0 6px 32px; }
   .og-dlg { left: 0; right: auto; }
   .og-chips { flex-wrap: wrap; height: auto; padding-bottom: 8px; }
   .og-subchips { flex-wrap: wrap; height: auto; padding-bottom: 12px; }
+  .og-metrics { min-height: var(--bh, 114px); height: auto; }
+  #og-root .og-metric { min-height: var(--bh, 114px); height: auto; padding-bottom: 8px; }
   .og-row { grid-template-columns: minmax(0, 1fr) 120px 70px; }
   .og-thumb { width: 80px; height: 45px; }
-  .og-keycard { overflow-x: auto; }
+  .og-keycard .og-metrics { overflow-x: auto; }
+  .og-bell { height: auto; padding-left: 16px; padding-bottom: 12px; }
+  .og-an-c { padding: 20px 48px 20px 48px; }
   .og-rail { padding-left: 12px; }
   .og-vtitle { margin: 12px 12px 0; flex-wrap: wrap; gap: 0 12px; }
   .og-vret-stats { gap: 8px 24px; }

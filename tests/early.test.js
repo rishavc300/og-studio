@@ -259,6 +259,132 @@ async function renamed() {
   t('xhr: other url untouched', xhrRun({ url: 'https://studio.youtube.com/youtubei/v1/other' }), (r) => r.content === E && r.textContent === E);
   t('xhr: stood down leaves data alone', xhrRun({ skip: String(Date.now() + 9e5) }), (r) => r.content === E);
   t('renamed content feature caught, shopping hub left on', await renamed(), (r) => r.fetched === D && r.inline === D && r.shop === E && r.inlineShop === E && r.ds.ogContent === '1');
+
+  // v1.2.2 regression tests: XSSI prefix, frozen feature, XHR reuse, ndjson stream, AbortError, null documentElement, bg.js reload regexes.
+  {
+    const xssiBody = `)]}'\n` + NESTED_BODY;
+    const fx = await feat({ body: xssiBody });
+    t('fetch: XSSI prefix + nested contentHub caught', { fText: fx.fText, ds: fx.ds }, (r) => {
+      if (!r.fText.startsWith(")]}'\n")) return false;
+      const fs = JSON.parse(r.fText.slice(5)).features;
+      return fs.contentHubEligible.status === D && fs.analyticsHubEligible.status === E && r.ds.ogContent === '1';
+    });
+  }
+  {
+    const frozenFeat = Object.freeze({ status: E });
+    const payload = { features: { contentHubEligible: frozenFeat } };
+    const ds = {};
+    const resolvers = {};
+    const sandbox = {
+      window: {}, document: { documentElement: { dataset: ds } }, sessionStorage: { getItem: () => null },
+      chunkedPrefetchResolvers: resolvers, WeakSet, Object, JSON, RegExp, String, Error, Headers, Response, URL,
+      fetch: async () => new Response(ON_BODY, { status: 200, headers: { 'content-type': 'application/json' } }),
+      XMLHttpRequest: function () {},
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(code, sandbox);
+    let seen = null;
+    resolvers['k'] = { resolve: (v) => { seen = v; } };
+    resolvers['k'].resolve(payload);
+    t('strip: frozen contentHub does not falsely mark ogContent', { status: seen.features.contentHubEligible.status, ds }, (r) => r.status === E && !r.ds.ogContent);
+  }
+  {
+    let opened = null;
+    function X() { this.readyState = 4; this.status = 200; this._body = ON_BODY; this._ct = 'application/json'; }
+    X.prototype.open = function (m, u) { opened = u; };
+    X.prototype.getResponseHeader = function (k) { return String(k).toLowerCase() === 'content-type' ? this._ct : null; };
+    Object.defineProperty(X.prototype, 'responseText', { configurable: true, enumerable: true, get() { return this._body; } });
+    Object.defineProperty(X.prototype, 'response', { configurable: true, enumerable: true, get() { return this._body; } });
+    const ds = {};
+    const sandbox = {
+      window: {}, document: { documentElement: { dataset: ds } }, sessionStorage: { getItem: () => null },
+      XMLHttpRequest: X, WeakMap, WeakSet, Object, JSON, RegExp, String, Error,
+      fetch: async () => ({ ok: false }),
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(code, sandbox);
+    const x = new X();
+    x.open('POST', 'https://studio.youtube.com/youtubei/v1/creator/get_creator_channels');
+    const first = JSON.parse(x.responseText).features.contentHubEligible.status;
+    x.open('POST', 'https://studio.youtube.com/youtubei/v1/other');
+    const second = JSON.parse(x.responseText).features.contentHubEligible.status;
+    t('xhr: reused XHR clears stale creator flag', { first, second, ds }, (r) => r.first === D && r.second === E && r.ds.ogContent === '1');
+  }
+  {
+    let cloned = 0;
+    const rawRes = {
+      ok: true, status: 200, statusText: 'OK', url: 'https://studio.youtube.com/youtubei/v1/creator/stream',
+      headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+      clone() { cloned++; return { text: async () => ON_BODY }; },
+      text: async () => ON_BODY,
+    };
+    const ds = {};
+    const sandbox = {
+      window: {}, document: { documentElement: { dataset: ds } }, sessionStorage: { getItem: () => null },
+      WeakMap, WeakSet, Object, JSON, RegExp, String, Error, Headers, Response,
+      fetch: async () => rawRes, XMLHttpRequest: function () {},
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(code, sandbox);
+    const got = await sandbox.fetch(rawRes.url);
+    t('fetch: application/x-ndjson skipped without cloning', { same: got === rawRes, cloned, ds }, (r) => r.same && r.cloned === 0 && !r.ds.ogContent);
+  }
+  {
+    const ac = new AbortController();
+    const rawRes = {
+      ok: true, status: 200, statusText: 'OK', url: 'https://studio.youtube.com/youtubei/v1/creator/get_creator_channels',
+      headers: new Headers({ 'content-type': 'application/json' }),
+      clone() { return { text: async () => { ac.abort(); const e = new Error('aborted'); e.name = 'AbortError'; throw e; } }; },
+    };
+    const sandbox = {
+      window: {}, document: { documentElement: { dataset: {} } }, sessionStorage: { getItem: () => null },
+      WeakMap, WeakSet, Object, JSON, RegExp, String, Error, Headers, Response,
+      fetch: async () => rawRes, XMLHttpRequest: function () {},
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(code, sandbox);
+    let threwAbort = false;
+    try { await sandbox.fetch(rawRes.url, { signal: ac.signal }); } catch (e) { threwAbort = e?.name === 'AbortError'; }
+    t('fetch: AbortError is rethrown, not swallowed', { threwAbort }, (r) => r.threwAbort);
+  }
+  {
+    const sandbox = {
+      window: {}, document: { documentElement: null }, sessionStorage: { getItem: () => null },
+      WeakMap, WeakSet, Object, JSON, RegExp, String, Error, Headers, Response,
+      fetch: async () => new Response(ON_BODY, { status: 200, headers: { 'content-type': 'application/json' } }),
+      XMLHttpRequest: function () {},
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(code, sandbox);
+    const got = await sandbox.fetch('https://studio.youtube.com/youtubei/v1/creator/get_creator_channels');
+    const parsed = JSON.parse(await got.text());
+    t('fetch: null documentElement does not prevent patching', parsed.features.contentHubEligible.status, (s) => s === D);
+  }
+  {
+    const bgSrc = fs.readFileSync(require('path').join(__dirname, '..', 'extension', 'src', 'bg.js'), 'utf8');
+    const reloaded = [];
+    const tabsList = [
+      { id: 1, url: 'https://studio.youtube.com/channel/UC1/videos/upload?next=/analytics' },
+      { id: 2, url: 'https://studio.youtube.com/video/abc/edit#analytics' },
+      { id: 3, url: 'https://studio.youtube.com/channel/UC1/analytics/tab-overview/period-4_weeks/explore' },
+      { id: 4, url: 'https://studio.youtube.com/channel/UC1/analytics/hub_overview' },
+      { id: 5, url: 'https://studio.youtube.com/channel/UC1/videos' },
+      { id: 6, url: 'https://studio.youtube.com/video/abc/analytics/hub_reach' },
+      { id: 7, url: 'https://studio.youtube.com/channel/UC1/videos?d=ud' },
+      { id: 8, url: 'https://studio.youtube.com/' },
+    ];
+    let onInstalledCb = null;
+    const chrome = {
+      permissions: { contains: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
+      action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}, setTitle: async () => {} },
+      runtime: { onInstalled: { addListener: (fn) => { onInstalledCb = fn; } }, onStartup: { addListener() {} }, getURL: (p) => p },
+      tabs: { query: async () => tabsList, reload: async (id) => { reloaded.push(id); }, create: async () => {} },
+    };
+    vm.runInNewContext(bgSrc, { chrome, Promise });
+    await onInstalledCb({ reason: 'install' });
+    t('bg.js: install reloads only safe Studio tabs, never uploads/edits/explore', reloaded.sort(), (r) => JSON.stringify(r) === JSON.stringify([4, 5, 6, 8]));
+  }
+
   console.log(failed ? `${failed} of ${total} FAILED` : `all ${total} passed`);
   process.exit(failed ? 1 : 0);
 })();
