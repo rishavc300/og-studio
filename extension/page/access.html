@@ -12,7 +12,7 @@
     <p><b>OG Studio is switched off on YouTube Studio.</b></p>
     <p>Chrome's site access for this extension is set to <i>When you click the extension</i>, so the classic layout can't load.</p>
     <button id="allow" type="button">Turn on for YouTube Studio</button>
-    <p class="small">Chrome will ask you to allow studio.youtube.com. OG Studio only runs there, and no data leaves your browser.</p>
+    <p class="small">Chrome will ask you to allow studio.youtube.com. OG Studio only runs there, and your channel data never leaves your browser.</p>
   </section>
   <section id="on" hidden>
     <div class="row">
@@ -28,6 +28,20 @@
     <button id="open" type="button">Open YouTube Studio</button>
   </section>
   <p id="err" class="small err" hidden></p>
+  <section id="feedback">
+    <button id="fb-open" class="link" type="button" aria-expanded="false" aria-controls="fb-form">Something broken? Send feedback</button>
+    <form id="fb-form" hidden>
+      <div class="kinds" role="radiogroup" aria-label="Type of feedback">
+        <label><input type="radio" name="kind" value="bug" checked><span>Something's broken</span></label>
+        <label><input type="radio" name="kind" value="idea"><span>Idea</span></label>
+        <label><input type="radio" name="kind" value="other"><span>Other</span></label>
+      </div>
+      <textarea id="fb-text" rows="5" minlength="5" maxlength="2000" required aria-label="Your feedback" placeholder="What happened, and on which page or tab?"></textarea>
+      <p class="small">Sends only what you type here, plus your OG Studio and Chrome versions. No channel data, no account. We can't reply, so please leave out personal info.</p>
+      <button id="fb-send" type="submit">Send</button>
+      <span id="fb-msg" class="small" role="status"></span>
+    </form>
+  </section>
 </main>
 <script src="access.js"></script>
 </body>

@@ -16,6 +16,8 @@ html[dark]:not([dark="false"]) #og-root, #og-root.og-dark { --t1: #f1f1f1; --t2:
 #og-root .og-btn { display: inline-flex; align-items: center; height: 36px; padding: 0 16px; border-radius: 18px; background: var(--tone); font-size: 14px; line-height: 36px; font-weight: 500; white-space: nowrap; }
 #og-root .og-btn:hover { background: var(--hov); }
 #og-root .og-adv { position: absolute; left: min(1121px, calc(100% - 157px)); top: 30px; }
+#og-root .og-fb { position: absolute; left: min(1018px, calc(100% - 260px)); top: 30px; background: none; color: var(--t2); }
+#og-root .og-fb:hover { background: var(--tone); }
 .og-chips { display: flex; gap: 16px; height: 52px; padding: 16px 0 0 24px; }
 #og-root .og-chips .og-btn svg { margin-right: 0; width: 24px; height: 24px; margin-right: 0; }
 .og-chips .og-btn { gap: 0; }

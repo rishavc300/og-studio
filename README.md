@@ -34,7 +34,7 @@ Studio's old code can show Revenue on channels that never earned anything. OG St
 
 Get it from the [Chrome Web Store](https://chromewebstore.google.com/detail/og-studio/bgbcbjlpkpmledpkkbgbhfhfjcliedpe).
 
-Or install it by hand: download `OG-Studio-1.2.4.zip` from [Releases](https://github.com/rishavc300/og-studio/releases), unzip it, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the folder.
+Or install it by hand: download `OG-Studio-1.3.0.zip` from [Releases](https://github.com/rishavc300/og-studio/releases), unzip it, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the folder.
 
 ## Not working?
 
@@ -64,7 +64,7 @@ Issues and pull requests are welcome, especially reports from other channels: mo
 
 ## Privacy
 
-No servers, no tracking, and nothing leaves your browser except Studio's own requests. See [PRIVACY.md](PRIVACY.md).
+No tracking, and your channel data never leaves your browser. If you choose to send feedback from the toolbar popup, only what you typed and your OG Studio and Chrome versions are sent. See [PRIVACY.md](PRIVACY.md).
 
 ## Disclaimer
 

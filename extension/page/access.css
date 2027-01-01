@@ -17,6 +17,20 @@ button:hover { background: #0556bf; }
 .switch input:focus-visible + .slider { outline: 2px solid #065fd4; outline-offset: 2px; }
 .small { font-size: 12px; color: #606060; }
 .err { color: #cc0000; }
+[hidden] { display: none !important; }
+#feedback { border-top: 1px solid rgba(0,0,0,0.1); padding-top: 10px; }
+button.link { margin: 0; padding: 4px 0; border-radius: 4px; background: none; color: #065fd4; font-size: 13px; }
+button.link:hover { background: none; text-decoration: underline; }
+#fb-form { margin-top: 10px; }
+.kinds { display: flex; gap: 6px; margin-bottom: 10px; }
+.kinds input { position: absolute; opacity: 0; width: 0; height: 0; }
+.kinds span { display: block; padding: 5px 11px; border-radius: 8px; background: rgba(0,0,0,0.05); font-size: 13px; font-weight: 500; cursor: pointer; }
+.kinds input:checked + span { background: #0f0f0f; color: #fff; }
+.kinds input:focus-visible + span { outline: 2px solid #065fd4; outline-offset: 2px; }
+textarea { box-sizing: border-box; display: block; width: 100%; margin-bottom: 8px; padding: 9px 11px; border: 1px solid rgba(0,0,0,0.25); border-radius: 8px; background: transparent; color: inherit; font: inherit; resize: vertical; }
+textarea:focus { outline: 2px solid #065fd4; outline-offset: -1px; }
+#fb-send { margin: 0 10px 0 0; }
+#fb-send:disabled { opacity: 0.5; cursor: default; }
 @media (prefers-color-scheme: dark) {
   body { background: #212121; color: #f1f1f1; }
   .small { color: #aaa; }
@@ -26,4 +40,11 @@ button:hover { background: #0556bf; }
   .switch input:checked + .slider { background: #3ea6ff; }
   .switch input:checked + .slider::before { background: #0f0f0f; }
   .switch input:focus-visible + .slider { outline-color: #3ea6ff; }
+  #feedback { border-color: rgba(255,255,255,0.15); }
+  button.link, button.link:hover { background: none; color: #3ea6ff; }
+  .kinds span { background: rgba(255,255,255,0.1); }
+  .kinds input:checked + span { background: #f1f1f1; color: #0f0f0f; }
+  textarea { border-color: rgba(255,255,255,0.3); }
+  textarea:focus { outline-color: #3ea6ff; }
+  .err { color: #ff8a80; }
 }

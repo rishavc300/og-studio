@@ -835,7 +835,7 @@
       return b;
     });
     root.replaceChildren(...[
-      el('div', 'og-head', el('h1', 'og-h1', s.title || 'Channel analytics'), active === 'Trends' ? null : button('Advanced mode', advanced, 'og-adv')),
+      el('div', 'og-head', el('h1', 'og-h1', s.title || 'Channel analytics'), button('Feedback', () => window.dispatchEvent(new Event('og-feedback')), 'og-fb'), active === 'Trends' ? null : button('Advanced mode', advanced, 'og-adv')),
       !chips.length ? null : el('div', 'og-chips', ...chips.map((c) => { const b = button(c, onAsk); b.prepend(icon('spark', 24)); return b; }), (() => { const m = el('button', 'og-more', icon('more', 24)); m.type = 'button'; m.onclick = onAsk; return m; })()),
       el('div', 'og-sticky', el('div', 'og-tabs', ...tabs), active === 'Trends' ? null : periodPicker(PERIODS, periodKey, range, onPeriod, ends)),
       body].filter(Boolean));

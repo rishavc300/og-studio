@@ -1,7 +1,8 @@
 // Popup and welcome page: shows whether OG Studio can run on Studio and fixes it in one click.
 const STUDIO = { origins: ['https://studio.youtube.com/*'] };
 const $ = (id) => document.getElementById(id);
-const isTab = new URLSearchParams(location.search).has('welcome');
+const query = new URLSearchParams(location.search);
+const isTab = query.has('welcome') || query.has('feedback');
 if (isTab) document.body.classList.add('tab');
 
 function paintToggle(enabled) {
@@ -81,4 +82,53 @@ chrome.permissions?.onRemoved?.addListener(() => show());
 chrome.runtime?.onMessage?.addListener((msg) => {
   if (msg?.type === 'og-state') paintToggle(msg.enabled !== false);
 });
+
+// Feedback box. Nothing is sent until the person presses Send.
+const FEEDBACK_URL = 'https://go.rishavyta.com/og-feedback';
+const DRAFT = 'og.feedback.draft'; // a popup closes when you click away, so keep what was typed
+const draft = (v) => { try { if (v) localStorage.setItem(DRAFT, v); else localStorage.removeItem(DRAFT); } catch { /* optional */ } };
+
+function openFeedback() {
+  $('fb-form').hidden = false;
+  $('fb-open').setAttribute('aria-expanded', 'true');
+  $('fb-text').focus();
+}
+function feedbackMsg(text, bad) {
+  $('fb-msg').textContent = text;
+  $('fb-msg').classList.toggle('err', Boolean(bad));
+}
+try { $('fb-text').value = localStorage.getItem(DRAFT) || ''; } catch { /* optional */ }
+$('fb-text').addEventListener('input', () => { draft($('fb-text').value); feedbackMsg(''); });
+$('fb-open').addEventListener('click', () => {
+  if ($('fb-form').hidden) openFeedback();
+  else { $('fb-form').hidden = true; $('fb-open').setAttribute('aria-expanded', 'false'); }
+});
+$('fb-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const text = $('fb-text').value.trim();
+  if (text.length < 5) { feedbackMsg('Add a few more words first.', true); return; }
+  $('fb-send').disabled = true;
+  feedbackMsg('Sending…');
+  try {
+    const r = await fetch(FEEDBACK_URL, {
+      method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({
+        kind: new FormData($('fb-form')).get('kind'), text,
+        ver: chrome.runtime.getManifest().version, chrome: /Chrome\/(\d+)/.exec(navigator.userAgent)?.[1] || '',
+      }),
+    });
+    if (r.status === 429) throw new Error('Too many messages right now. Try again in a few minutes.');
+    if (!r.ok) throw new Error("Couldn't send. Your text is saved here, so try again later.");
+    draft('');
+    $('fb-text').value = '';
+    feedbackMsg('Sent, thank you!');
+  } catch (e) {
+    feedbackMsg(/^(Too|Couldn)/.test(e?.message || '') ? e.message : "Couldn't send. Check your connection and try again.", true);
+  } finally {
+    $('fb-send').disabled = false;
+  }
+});
+
 show();
+if (query.has('feedback')) openFeedback();
+else chrome.runtime.sendMessage({ type: 'og-feedback-wanted' }).then((r) => { if (r?.wanted) openFeedback(); }, () => {});

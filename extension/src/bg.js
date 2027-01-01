@@ -102,7 +102,23 @@ chrome.permissions.onAdded.addListener(async (p) => {
   await reloadStudioTabs(true);
 });
 chrome.permissions.onRemoved.addListener(() => check(false));
-chrome.runtime.onMessage?.addListener((msg, _sender, sendResponse) => {
+// The Feedback button on the Studio page: open the popup at its feedback box, or the same page in a tab on older Chrome.
+let feedbackWanted = 0;
+async function openFeedback(windowId) {
+  feedbackWanted = Date.now();
+  try { await chrome.action.openPopup(windowId != null ? { windowId } : undefined); } catch {
+    feedbackWanted = 0;
+    chrome.tabs.create({ url: chrome.runtime.getURL('page/access.html?feedback=1') }).catch(() => {});
+  }
+}
+
+chrome.runtime.onMessage?.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === 'og-feedback') { openFeedback(sender?.tab?.windowId); return false; }
+  if (msg?.type === 'og-feedback-wanted') {
+    sendResponse({ wanted: Date.now() - feedbackWanted < 5000 });
+    feedbackWanted = 0;
+    return false;
+  }
   if (msg?.type === 'og-get') {
     (async () => { sendResponse({ enabled: await readEnabled() }); })();
     return true;

@@ -44,4 +44,10 @@
       if (msg?.type === 'og-state') apply(msg.enabled !== false, true);
     });
   } catch { /* extension context invalidated */ }
+
+  // The page's Feedback button. Nothing from the page is passed on, only "open the box", and only after a real click.
+  window.addEventListener('og-feedback', () => {
+    if (!navigator.userActivation?.isActive) return;
+    try { chrome.runtime.sendMessage({ type: 'og-feedback' }); } catch { /* extension was updated: reload needed */ }
+  });
 })();
