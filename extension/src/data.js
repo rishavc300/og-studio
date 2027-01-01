@@ -184,15 +184,35 @@
     }
   }
 
-  const currency = () => {
-    const raw = window.ytcfg?.get?.('USER_SETTINGS')?.cmsSettings?.currency
-      || window.ytcfg?.get?.('USER_SETTINGS')?.currency
-      || window.ytcfg?.get?.('CURRENCY')
-      || 'USD';
-    const code = String(raw || 'USD').toUpperCase();
-    if (!/^[A-Z]{3}$/.test(code)) return 'USD';
-    try { new Intl.NumberFormat('en-US', { style: 'currency', currency: code }); return code; } catch { return 'USD'; }
+  // The creator's own choice (Settings > General > Currency) is the channel's settings.studio.currency.
+  // USER_SETTINGS.cmsSettings is for content owner accounts: on normal channels it stays USD whatever they picked,
+  // so it is only the backup for when the channel's setting can't be read.
+  // YouTube converts the amounts itself, so requests and labels must always use the same code.
+  const validCurrency = (raw) => {
+    const code = String(raw || '').toUpperCase();
+    return /^[A-Z]{3}$/.test(code) ? code : null;
   };
+  const CURRENCY_TTL_MS = 60000; // a change in Settings shows up on the next tab or period click
+  let shown = null; // { channelId, code, until }
+  const currency = () => shown?.code
+    || validCurrency(window.ytcfg?.get?.('USER_SETTINGS')?.cmsSettings?.currency)
+    || 'USD';
+  // Await this before building any request whose money ends up on screen.
+  async function loadCurrency(channelId, signal) {
+    const same = Boolean(shown) && shown.channelId === channelId;
+    if (!channelId || (same && Date.now() < shown.until)) return;
+    let code = null;
+    try {
+      const d = await post('creator/get_creator_channels', { channelIds: [channelId], mask: { channelId: true, settings: { studio: { currency: true } } } }, signal);
+      code = validCurrency(d.channels?.[0]?.settings?.studio?.currency);
+    } catch (e) {
+      if (e?.aborted) throw e;
+      console.warn('[OG Studio] currency setting', e);
+    }
+    if (signal?.aborted) { const err = new Error('aborted'); err.name = 'AbortError'; err.aborted = true; throw err; }
+    if (!code && same) code = shown.code;
+    shown = { channelId, code, until: Date.now() + CURRENCY_TTL_MS };
+  }
   const timePeriod = (periodKey, table = PERIODS) => {
     const p = periodOf(periodKey, table);
     return p.custom ? { dateIdRange: p.custom } : { timePeriodType: 'ANALYTICS_TIME_PERIOD_TYPE_' + p.type };
@@ -274,6 +294,7 @@
 
   async function getScreen(channelId, periodKey, tab = 'OVERVIEW', signal) {
     const { cardConfigs, tab: tabLayout, slots } = window.OGSpecs.forTab(tab, channelId);
+    await loadCurrency(channelId, signal);
     const base = { screenConfig: screenConfig({ channelId }, timePeriod(periodKey)), fetchingType: 'FETCHING_TYPE_FOREGROUND' };
     const got = await fetchCards(base, cardConfigs, { signal });
     const err = got.err;
@@ -696,6 +717,7 @@
     const knownShort = Object.hasOwn(shortCache, videoId) ? shortCache[videoId] : null;
     const asShort = Boolean(opts.isShort ?? knownShort ?? false);
     const { cardConfigs, slots } = window.OGSpecs.forVideo(tabId, { isShort: asShort });
+    await loadCurrency(opts.channelId, signal);
     const base = { screenConfig: screenConfig({ videoId }, timePeriod(periodKey, VPERIODS)), fetchingType: 'FETCHING_TYPE_FOREGROUND' };
     const [got, rev] = await Promise.all([
       fetchCards(base, cardConfigs, { strict: true, signal }),
